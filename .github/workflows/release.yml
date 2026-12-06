@@ -36,21 +36,24 @@ jobs:
           name: net-warden-${{ matrix.target }}
           path: dist/*.tar.gz
 
-  build-openwrt-ipk:
+  build-openwrt-packages:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build OpenWrt .ipk
+      - name: Build OpenWrt .ipk and .apk
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           bash openwrt/build-ipk.sh "$VERSION"
+          bash openwrt/build-apk.sh "$VERSION"
       - uses: actions/upload-artifact@v4
         with:
-          name: openwrt-ipk
-          path: openwrt/dist/*.ipk
+          name: openwrt-packages
+          path: |
+            openwrt/dist/*.ipk
+            openwrt/dist/*.apk
 
   release:
-    needs: [build-cli, build-openwrt-ipk]
+    needs: [build-cli, build-openwrt-packages]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -62,3 +65,4 @@ jobs:
           files: |
             artifacts/**/*.tar.gz
             artifacts/**/*.ipk
+            artifacts/**/*.apk
