@@ -1,0 +1,33 @@
+#!/bin/sh /etc/rc.common
+# Copyright (C) 2026 Net Warden
+
+START=95
+STOP=10
+USE_PROCD=1
+
+PROG="/usr/bin/net-warden-agent"
+
+start_service() {
+	config_load 'net-warden'
+	local enabled
+	config_get_bool enabled 'main' 'enabled' 1
+	[ "$enabled" -eq 1 ] || return 0
+
+	procd_open_instance
+	procd_set_param command "$PROG"
+	# Auto-restart on crash: threshold 3600s, retry every 5s, unlimited retries (0)
+	procd_set_param respawn 3600 5 0
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_set_param file /etc/config/net-warden
+	procd_close_instance
+}
+
+service_triggers() {
+	procd_add_reload_trigger "net-warden"
+}
+
+reload_service() {
+	stop
+	start
+}

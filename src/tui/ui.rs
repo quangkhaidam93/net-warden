@@ -1,0 +1,526 @@
+use crate::templates::{format_bytes, format_uptime};
+use crate::tui::app::{Tab, TuiApp};
+use chrono::{Local, Utc};
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, Tabs, Wrap};
+use ratatui::Frame;
+
+pub fn render(f: &mut Frame, app: &TuiApp) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3), // Header Status Bar
+            Constraint::Length(3), // Navigation Tabs
+            Constraint::Min(10),   // Main Content
+            Constraint::Length(2), // Footer Keybindings
+        ])
+        .split(f.area());
+
+    render_header(f, app, chunks[0]);
+    render_tabs(f, app, chunks[1]);
+
+    match app.active_tab {
+        Tab::Overview => render_overview(f, app, chunks[2]),
+        Tab::Devices => render_devices(f, app, chunks[2]),
+        Tab::Reports => render_reports(f, app, chunks[2]),
+        Tab::Alerts => render_alerts(f, app, chunks[2]),
+        Tab::Settings => render_settings(f, app, chunks[2]),
+    }
+
+    render_footer(f, app, chunks[3]);
+}
+
+fn render_header(f: &mut Frame, app: &TuiApp, area: Rect) {
+    let nas_span = if app.nas_ok {
+        Span::styled(" NAS: OK ", Style::default().fg(Color::Black).bg(Color::Green))
+    } else {
+        Span::styled(" NAS: ERROR ", Style::default().fg(Color::White).bg(Color::Red))
+    };
+
+    let agent_span = if let Some(ref ag) = app.agent {
+        let age = Utc::now().signed_duration_since(ag.last_seen).num_seconds();
+        if age <= app.cfg.alert.heartbeat_timeout_secs as i64 {
+            Span::styled(
+                format!(" Agent: {} ({}s ago) ", ag.router_hostname, age),
+                Style::default().fg(Color::Black).bg(Color::Cyan),
+            )
+        } else {
+            Span::styled(
+                format!(" Agent: OFFLINE ({}s ago) ", age),
+                Style::default().fg(Color::White).bg(Color::Red),
+            )
+        }
+    } else {
+        Span::styled(
+            " Agent: Waiting for telemetry ",
+            Style::default().fg(Color::Black).bg(Color::Yellow),
+        )
+    };
+
+    let line = Line::from(vec![
+        Span::styled(
+            " NET WARDEN ",
+            Style::default()
+                .fg(Color::White)
+                .bg(Color::Blue)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  "),
+        nas_span,
+        Span::raw("  "),
+        agent_span,
+        Span::raw(format!(
+            "  Date: {}  Devices: {}  VLANs: {}",
+            Local::now().format("%Y-%m-%d"),
+            app.devices.len(),
+            app.vlans.len()
+        )),
+    ]);
+
+    let p = Paragraph::new(line).block(Block::default().borders(Borders::ALL));
+    f.render_widget(p, area);
+}
+
+fn render_tabs(f: &mut Frame, app: &TuiApp, area: Rect) {
+    let titles: Vec<Line> = Tab::all()
+        .iter()
+        .map(|t| Line::from(t.title()))
+        .collect();
+    let tabs = Tabs::new(titles)
+        .select(app.active_tab as usize)
+        .block(Block::default().borders(Borders::ALL).title("Navigation"))
+        .highlight_style(
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        );
+    f.render_widget(tabs, area);
+}
+
+fn render_overview(f: &mut Frame, app: &TuiApp, area: Rect) {
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(area);
+
+    // Left: Router Health + VLAN summary
+    let left_rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(8), Constraint::Min(6)])
+        .split(cols[0]);
+
+    let health_text = if let Some(ref ag) = app.agent {
+        if let Some(ref sys) = ag.system {
+            vec![
+                Line::from(format!("Router: {} ({})", sys.hostname, sys.openwrt_version)),
+                Line::from(format!("Uptime: {}", format_uptime(sys.uptime_secs))),
+                Line::from(format!(
+                    "CPU Load: {:.2} / {:.2} / {:.2}",
+                    sys.load_1m, sys.load_5m, sys.load_15m
+                )),
+                Line::from(format!(
+                    "RAM Used: {:.1}% ({} KB free)",
+                    sys.mem_used_pct(),
+                    sys.mem_free_kb
+                )),
+            ]
+        } else {
+            vec![Line::from("No system metrics yet.")]
+        }
+    } else {
+        vec![Line::from(
+            "No OpenWrt agent connected yet. Run `net-warden serve` and start the OpenWrt agent.",
+        )]
+    };
+
+    let health = Paragraph::new(health_text)
+        .block(Block::default().borders(Borders::ALL).title("Router Health"))
+        .wrap(Wrap { trim: true });
+    f.render_widget(health, left_rows[0]);
+
+    let vlan_rows: Vec<Row> = app
+        .vlans
+        .iter()
+        .map(|v| {
+            let dev_count = app.devices.iter().filter(|d| d.vlan == v.name).count();
+            Row::new(vec![
+                Cell::from(v.name.clone()),
+                Cell::from(v.subnet.clone()),
+                Cell::from(if v.up { "UP" } else { "DOWN" }),
+                Cell::from(dev_count.to_string()),
+                Cell::from(format!(
+                    "{} / {}",
+                    format_bytes(v.rx_bytes),
+                    format_bytes(v.tx_bytes)
+                )),
+            ])
+        })
+        .collect();
+
+    let vlan_table = Table::new(
+        vlan_rows,
+        [
+            Constraint::Length(14),
+            Constraint::Length(18),
+            Constraint::Length(6),
+            Constraint::Length(8),
+            Constraint::Min(16),
+        ],
+    )
+    .header(
+        Row::new(vec!["VLAN", "Subnet", "State", "Devices", "RX / TX"])
+            .style(Style::default().add_modifier(Modifier::BOLD)),
+    )
+    .block(Block::default().borders(Borders::ALL).title("VLANs"));
+    f.render_widget(vlan_table, left_rows[1]);
+
+    // Right: Recent / New devices
+    let since = Utc::now() - chrono::Duration::hours(24);
+    let recent_rows: Vec<Row> = app
+        .devices
+        .iter()
+        .filter(|d| d.first_seen >= since)
+        .take(20)
+        .map(|d| {
+            Row::new(vec![
+                Cell::from(if d.hostname.is_empty() {
+                    "—".to_string()
+                } else {
+                    d.hostname.clone()
+                }),
+                Cell::from(d.last_ip.clone()),
+                Cell::from(d.vlan.clone()),
+                Cell::from(d.vendor.clone()),
+            ])
+        })
+        .collect();
+
+    let new_table = Table::new(
+        recent_rows,
+        [
+            Constraint::Length(18),
+            Constraint::Length(15),
+            Constraint::Length(12),
+            Constraint::Min(15),
+        ],
+    )
+    .header(
+        Row::new(vec!["Hostname", "IP", "VLAN", "Vendor"])
+            .style(Style::default().add_modifier(Modifier::BOLD)),
+    )
+    .block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title("New Devices (Last 24h)"),
+    );
+    f.render_widget(new_table, cols[1]);
+}
+
+fn render_devices(f: &mut Frame, app: &TuiApp, area: Rect) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(3), Constraint::Min(6)])
+        .split(area);
+
+    let search_label = if app.search_mode {
+        format!("Search (typing): {}_", app.search_query)
+    } else if app.search_query.is_empty() {
+        "Press '/' to filter by MAC, IP, Hostname, VLAN, or Vendor | 't' to toggle Trusted"
+            .to_string()
+    } else {
+        format!("Filter: '{}' (press '/' to edit, Esc to clear)", app.search_query)
+    };
+    let search_box = Paragraph::new(search_label)
+        .block(Block::default().borders(Borders::ALL).title("Device Filter"));
+    f.render_widget(search_box, chunks[0]);
+
+    let filtered = app.filtered_devices();
+    let rows: Vec<Row> = filtered
+        .iter()
+        .enumerate()
+        .map(|(idx, d)| {
+            let style = if idx == app.selected_device_idx {
+                Style::default()
+                    .bg(Color::DarkGray)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            let name = d
+                .alias
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    if d.hostname.is_empty() {
+                        "—".to_string()
+                    } else {
+                        d.hostname.clone()
+                    }
+                });
+            Row::new(vec![
+                Cell::from(if d.trusted { "✓" } else { "•" }),
+                Cell::from(name),
+                Cell::from(d.last_ip.clone()),
+                Cell::from(d.mac.clone()),
+                Cell::from(d.vlan.clone()),
+                Cell::from(d.vendor.clone()),
+                Cell::from(d.connection_type.clone()),
+            ])
+            .style(style)
+        })
+        .collect();
+
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(3),
+            Constraint::Length(18),
+            Constraint::Length(15),
+            Constraint::Length(18),
+            Constraint::Length(12),
+            Constraint::Length(20),
+            Constraint::Min(16),
+        ],
+    )
+    .header(
+        Row::new(vec!["Tr", "Name", "IP", "MAC", "VLAN", "Vendor", "Connection"])
+            .style(Style::default().add_modifier(Modifier::BOLD)),
+    )
+    .block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(format!("Devices ({})", filtered.len())),
+    );
+    f.render_widget(table, chunks[1]);
+}
+
+fn render_reports(f: &mut Frame, app: &TuiApp, area: Rect) {
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(34), Constraint::Percentage(66)])
+        .split(area);
+
+    let left_rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
+        .split(cols[0]);
+
+    let day_rows: Vec<Row> = app
+        .daily_folders
+        .iter()
+        .enumerate()
+        .map(|(idx, (day, count))| {
+            let style = if idx == app.selected_day_idx {
+                Style::default()
+                    .bg(Color::DarkGray)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            Row::new(vec![Cell::from(day.clone()), Cell::from(count.to_string())]).style(style)
+        })
+        .collect();
+    let days_table = Table::new(day_rows, [Constraint::Length(14), Constraint::Min(10)])
+        .header(
+            Row::new(vec!["Date (↑/↓)", "Snapshots"])
+                .style(Style::default().add_modifier(Modifier::BOLD)),
+        )
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(format!(
+                    "NAS Daily Data (Retention: {}d)",
+                    app.cfg.storage.retention_days
+                )),
+        );
+    f.render_widget(days_table, left_rows[0]);
+
+    let rep_rows: Vec<Row> = app
+        .saved_reports
+        .iter()
+        .map(|r| Row::new(vec![Cell::from(r.clone())]))
+        .collect();
+    let rep_table = Table::new(rep_rows, [Constraint::Min(16)])
+        .header(
+            Row::new(vec!["HTML Reports ('g': gen, 'c': clean)"])
+                .style(Style::default().add_modifier(Modifier::BOLD)),
+        )
+        .block(Block::default().borders(Borders::ALL).title("Saved Reports"));
+    f.render_widget(rep_table, left_rows[1]);
+
+    // Right pane: Selected Day Detail
+    if let Some(ref day) = app.selected_day_summary {
+        let right_rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(6), Constraint::Min(8)])
+            .split(cols[1]);
+
+        let time_range = match (&day.first_snapshot_time, &day.last_snapshot_time) {
+            (Some(a), Some(b)) => format!("{a} → {b}"),
+            _ => "No snapshots".to_string(),
+        };
+        let info_lines = vec![
+            Line::from(format!(
+                "Date: {}  |  Snapshots: {} ({})  |  HTML Report: {}",
+                day.date,
+                day.snapshot_count,
+                time_range,
+                if day.has_html_report { "Yes" } else { "No" }
+            )),
+            Line::from(format!(
+                "Router: {}  |  Last Uptime: {}  |  Avg Load: {:.2}  |  RAM: {:.1}%",
+                day.router_hostname,
+                format_uptime(day.last_uptime_secs),
+                day.avg_load_1m,
+                day.last_mem_used_pct
+            )),
+            Line::from(format!(
+                "VLANs: {}  |  Devices seen on this day: {}",
+                day.vlans.len(),
+                day.devices.len()
+            )),
+        ];
+        let info_p = Paragraph::new(info_lines)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(format!("Day Overview: {}", day.date)),
+            )
+            .wrap(Wrap { trim: true });
+        f.render_widget(info_p, right_rows[0]);
+
+        let dev_rows: Vec<Row> = day
+            .devices
+            .iter()
+            .map(|d| {
+                let host = if d.hostname.is_empty() {
+                    "—".to_string()
+                } else {
+                    d.hostname.clone()
+                };
+                Row::new(vec![
+                    Cell::from(host),
+                    Cell::from(d.ip.clone()),
+                    Cell::from(d.mac.clone()),
+                    Cell::from(d.vlan.clone()),
+                    Cell::from(d.vendor.clone()),
+                    Cell::from(format!("{}–{}", d.first_seen_time, d.last_seen_time)),
+                ])
+            })
+            .collect();
+
+        let dev_table = Table::new(
+            dev_rows,
+            [
+                Constraint::Length(16),
+                Constraint::Length(14),
+                Constraint::Length(18),
+                Constraint::Length(10),
+                Constraint::Length(16),
+                Constraint::Min(17),
+            ],
+        )
+        .header(
+            Row::new(vec!["Hostname", "IP", "MAC", "VLAN", "Vendor", "Seen Window"])
+                .style(Style::default().add_modifier(Modifier::BOLD)),
+        )
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(format!("Devices Seen on {}", day.date)),
+        );
+        f.render_widget(dev_table, right_rows[1]);
+    } else {
+        let empty = Paragraph::new("No daily data found on NAS yet.")
+            .block(Block::default().borders(Borders::ALL).title("Day Overview"));
+        f.render_widget(empty, cols[1]);
+    }
+}
+
+fn render_alerts(f: &mut Frame, app: &TuiApp, area: Rect) {
+    let rows: Vec<Row> = app
+        .alerts
+        .iter()
+        .map(|a| {
+            let ts = a.created_at.with_timezone(&Local).format("%m-%d %H:%M:%S").to_string();
+            Row::new(vec![
+                Cell::from(ts),
+                Cell::from(a.severity.to_string()),
+                Cell::from(a.component.clone()),
+                Cell::from(a.title.clone()),
+                Cell::from(if a.emailed { "Yes" } else { "No" }),
+            ])
+        })
+        .collect();
+
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(16),
+            Constraint::Length(10),
+            Constraint::Length(18),
+            Constraint::Min(28),
+            Constraint::Length(8),
+        ],
+    )
+    .header(
+        Row::new(vec!["Time", "Severity", "Component", "Title", "Emailed"])
+            .style(Style::default().add_modifier(Modifier::BOLD)),
+    )
+    .block(Block::default().borders(Borders::ALL).title("Alert History"));
+    f.render_widget(table, area);
+}
+
+fn render_settings(f: &mut Frame, app: &TuiApp, area: Rect) {
+    let lines = vec![
+        Line::from(format!("Config File: {}", app.cfg_path.display())),
+        Line::from(format!("Collector Listen Addr: {}", app.cfg.collector.listen_addr)),
+        Line::from(format!("Synology NAS Path: {}", app.cfg.storage.nas_path.display())),
+        Line::from(format!("Retention Days: {} days", app.cfg.storage.retention_days)),
+        Line::from(format!(
+            "Daily Report: {} (Language: {}, Cleanup on report: {})",
+            app.cfg.report.daily_time, app.cfg.report.language, app.cfg.report.cleanup_on_report
+        )),
+        Line::from(format!(
+            "Email SMTP: {} ({}:{}, enabled={})",
+            app.cfg.email.smtp_host,
+            app.cfg.email.smtp_port,
+            app.cfg.email.from,
+            app.cfg.email.enabled
+        )),
+        Line::from(format!(
+            "AI Summary: provider={} model={} (enabled={})",
+            app.cfg.ai.provider, app.cfg.ai.model, app.cfg.ai.enabled
+        )),
+        Line::from(format!(
+            "Alert Thresholds: heartbeat={}s, cooldown={}m, CPU>{:.1}, RAM>{:.0}%, sensitive VLANs={:?}",
+            app.cfg.alert.heartbeat_timeout_secs,
+            app.cfg.alert.cooldown_mins,
+            app.cfg.alert.cpu_load_threshold,
+            app.cfg.alert.mem_used_pct_threshold,
+            app.cfg.alert.alert_on_new_vlans
+        )),
+        Line::from(""),
+        Line::from("Actions: press 'e' to test Email, 'a' to test AI, 'g' to run Daily Report now, 'c' to run NAS Cleanup."),
+    ];
+
+    let p = Paragraph::new(lines)
+        .block(Block::default().borders(Borders::ALL).title("Settings"))
+        .wrap(Wrap { trim: true });
+    f.render_widget(p, area);
+}
+
+fn render_footer(f: &mut Frame, app: &TuiApp, area: Rect) {
+    let text = Line::from(vec![
+        Span::styled(
+            " q:Quit  Tab/1-5:Tabs  r:Refresh  g:RunReport  c:Cleanup  e:TestEmail  a:TestAI ",
+            Style::default().fg(Color::Yellow),
+        ),
+        Span::raw(" | "),
+        Span::styled(app.status_msg.clone(), Style::default().fg(Color::Green)),
+    ]);
+    let p = Paragraph::new(text);
+    f.render_widget(p, area);
+}

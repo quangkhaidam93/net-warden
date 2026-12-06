@@ -1,0 +1,163 @@
+use crate::config::AppConfig;
+use crate::models::{AlertEvent, KnownDevice, VlanInterface};
+use crate::storage::{AgentStatus, DaySummary, Storage};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Overview = 0,
+    Devices = 1,
+    Reports = 2,
+    Alerts = 3,
+    Settings = 4,
+}
+
+impl Tab {
+    pub fn all() -> &'static [Tab] {
+        &[
+            Tab::Overview,
+            Tab::Devices,
+            Tab::Reports,
+            Tab::Alerts,
+            Tab::Settings,
+        ]
+    }
+
+    pub fn title(&self) -> &'static str {
+        match self {
+            Tab::Overview => "1 Overview",
+            Tab::Devices => "2 Devices & VLANs",
+            Tab::Reports => "3 Reports & History",
+            Tab::Alerts => "4 Alerts",
+            Tab::Settings => "5 Settings",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Tab::Overview => Tab::Devices,
+            Tab::Devices => Tab::Reports,
+            Tab::Reports => Tab::Alerts,
+            Tab::Alerts => Tab::Settings,
+            Tab::Settings => Tab::Overview,
+        }
+    }
+}
+
+pub struct TuiApp {
+    pub active_tab: Tab,
+    pub cfg: AppConfig,
+    pub cfg_path: PathBuf,
+    pub storage: Storage,
+    pub agent: Option<AgentStatus>,
+    pub vlans: Vec<VlanInterface>,
+    pub devices: Vec<KnownDevice>,
+    pub alerts: Vec<AlertEvent>,
+    pub daily_folders: Vec<(String, usize)>,
+    pub saved_reports: Vec<String>,
+    pub nas_ok: bool,
+    pub selected_device_idx: usize,
+    pub selected_day_idx: usize,
+    pub selected_day_summary: Option<DaySummary>,
+    pub search_mode: bool,
+    pub search_query: String,
+    pub status_msg: String,
+    pub should_quit: bool,
+}
+
+impl TuiApp {
+    pub fn new(cfg: AppConfig, cfg_path: PathBuf, storage: Storage) -> Self {
+        let mut app = Self {
+            active_tab: Tab::Overview,
+            cfg,
+            cfg_path,
+            storage,
+            agent: None,
+            vlans: vec![],
+            devices: vec![],
+            alerts: vec![],
+            daily_folders: vec![],
+            saved_reports: vec![],
+            nas_ok: false,
+            selected_device_idx: 0,
+            selected_day_idx: 0,
+            selected_day_summary: None,
+            search_mode: false,
+            search_query: String::new(),
+            status_msg: "Ready".to_string(),
+            should_quit: false,
+        };
+        app.refresh();
+        app
+    }
+
+    pub fn refresh(&mut self) {
+        self.nas_ok = self.storage.check_nas_writable().is_ok();
+        self.agent = self.storage.get_latest_agent_status().ok().flatten();
+        self.vlans = self.storage.list_vlans().unwrap_or_default();
+        self.devices = self.storage.list_devices().unwrap_or_default();
+        self.alerts = self.storage.list_alerts(50).unwrap_or_default();
+        self.daily_folders = self.storage.list_daily_folders();
+        self.saved_reports = self.storage.list_saved_reports();
+        let count = self.filtered_devices().len();
+        if self.selected_device_idx >= count && count > 0 {
+            self.selected_device_idx = count - 1;
+        }
+        if self.selected_day_idx >= self.daily_folders.len() && !self.daily_folders.is_empty() {
+            self.selected_day_idx = self.daily_folders.len() - 1;
+        }
+        self.load_selected_day();
+    }
+
+    pub fn load_selected_day(&mut self) {
+        if let Some((date, _)) = self.daily_folders.get(self.selected_day_idx) {
+            self.selected_day_summary = self.storage.load_day_summary(date).ok();
+        } else {
+            self.selected_day_summary = None;
+        }
+    }
+
+    pub fn filtered_devices(&self) -> Vec<&KnownDevice> {
+        let q = self.search_query.trim().to_lowercase();
+        self.devices
+            .iter()
+            .filter(|d| {
+                if q.is_empty() {
+                    return true;
+                }
+                d.mac.to_lowercase().contains(&q)
+                    || d.last_ip.to_lowercase().contains(&q)
+                    || d.hostname.to_lowercase().contains(&q)
+                    || d.vlan.to_lowercase().contains(&q)
+                    || d.vendor.to_lowercase().contains(&q)
+                    || d.alias
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(&q)
+            })
+            .collect()
+    }
+
+    pub fn toggle_selected_device_trusted(&mut self) {
+        let target = {
+            let list = self.filtered_devices();
+            list.get(self.selected_device_idx)
+                .map(|d| (d.mac.clone(), d.vlan.clone(), !d.trusted))
+        };
+        if let Some((mac, vlan, new_val)) = target {
+            match self.storage.set_device_trusted(&mac, &vlan, new_val) {
+                Ok(()) => {
+                    self.status_msg = format!(
+                        "Device {mac} ({vlan}) marked as {}",
+                        if new_val { "Trusted" } else { "Untrusted" }
+                    );
+                    self.refresh();
+                }
+                Err(err) => {
+                    self.status_msg = format!("Error updating device: {err}");
+                }
+            }
+        }
+    }
+}

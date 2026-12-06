@@ -1,0 +1,33 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# OpenWrt & release build outputs
+/openwrt/dist/
+/dist/
+*.ipk
+*.tar.gz
+
+# Local configuration & secrets
+config.toml
+*.local.toml
+.env
+.env.*
+
+# Local NAS test data, SQLite databases & logs
+/net-warden-nas/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.log
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
