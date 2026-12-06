@@ -231,3 +231,54 @@ uci commit net-warden
 /etc/init.d/net-warden-agent restart
 ```
 > **Lưu ý:** Nếu đặt `interval_sec >= 300`, hãy tăng `alert.heartbeat_timeout_secs` trong `config.toml` lên cao hơn (ví dụ `900`) để tránh báo nhầm Alert Agent offline.
+
+---
+
+## 5. Debug & Xử lý lỗi thường gặp
+
+### 1. Kiểm tra OpenWrt Agent có gửi dữ liệu thành công không
+- **Kiểm tra buffer trên OpenWrt** (nếu thư mục không tồn tại hoặc rỗng nghĩa là đang gửi thông suốt; nếu có các file `.json` nghĩa là chưa gửi được tới Collector):
+  ```sh
+  ls -la /tmp/net-warden-buffer 2>/dev/null
+  ```
+- **Test gửi tay 1 lần bằng `uclient-fetch`** (có sẵn trên OpenWrt, không cần cài `curl`):
+  ```sh
+  /usr/bin/net-warden-agent --once > /tmp/test.json
+  uclient-fetch -T 10 -O - \
+    --header="Content-Type: application/json" \
+    --header="X-Agent-Token: $(uci -q get net-warden.main.auth_token)" \
+    --post-file=/tmp/test.json \
+    "$(uci -q get net-warden.main.collector_url)"
+  ```
+  - Trả về `{"new_devices":...,"status":"accepted"}`: gửi thành công.
+  - Trả về `401 Unauthorized`: `auth_token` trên OpenWrt không khớp `collector.agent_token` trong `config.toml`.
+- **Kiểm tra trên máy Collector**:
+  - Mở `net-warden` TUI: thanh trên cùng hiện `Agent: <tên-router> (<N>s ago)`.
+  - Kiểm tra file snapshot trên NAS: `ls -lt <nas_path>/data/$(date +%Y-%m-%d)/snapshots/ | head -n 5`.
+  - Xem log Homebrew service: `tail -f "$(brew --prefix)/var/log/net-warden.log" "$(brew --prefix)/var/log/net-warden.err.log"`.
+
+### 2. Lỗi `Failed to send request: Operation not permitted` trên OpenWrt
+- Xảy ra khi `collector_url` bị đặt là `http://0.0.0.0:8080/api/v1/ingest`.
+- `0.0.0.0` chỉ là `listen_addr` để Collector lắng nghe. Trên OpenWrt phải đặt là **IP LAN thật** của máy chạy `net-warden serve` (xem trên Linux bằng `hostname -I`):
+  ```sh
+  uci set net-warden.main.collector_url='http://<IP-LAN-COLLECTOR>:8080/api/v1/ingest'
+  uci commit net-warden
+  /etc/init.d/net-warden-agent restart
+  ```
+
+### 3. Lỗi `scp` lên OpenWrt (`ash: /usr/libexec/sftp-server: not found`)
+- Dropbear SSH trên OpenWrt không có `sftp-server`. Thêm cờ `-O` (legacy SCP):
+  ```bash
+  scp -O net-warden-agent-0.1.4-r1.apk root@192.168.1.1:/tmp/
+  ```
+
+### 4. Lỗi `mount.nfs: Operation not permitted` khi dùng `net-warden nas-wizard`
+- **Trên Synology DSM** (`Control Panel → Shared Folder → Edit → NFS Permissions`): kiểm tra đúng IP/subnet client, quyền `Read/Write`, `Squash: Map all users to admin`, và tích **Allow connections from non-privileged ports** + **Allow users to access mounted subfolders**.
+- **Trên Proxmox LXC (unprivileged)**: kiểm tra `systemd-detect-virt`; nếu là `lxc`, kernel sẽ chặn mount NFS bên trong container. Hãy mount NFS trên Proxmox Host rồi bind-mount vào container và dùng `mode = "local"` trong `config.toml`.
+
+### 5. Lỗi `brew upgrade net-warden` báo bản cũ `already installed`
+- Chạy `brew update` trước khi upgrade để kéo metadata mới từ `quangkhaidam93/tap`:
+  ```bash
+  brew update && brew upgrade net-warden
+  ```
+
