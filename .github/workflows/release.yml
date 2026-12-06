@@ -44,8 +44,8 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           bash openwrt/build-ipk.sh "$VERSION"
-          docker run --rm -v "$PWD:/work" -w /work openwrt/rootfs:x86-64-openwrt-25.12 \
-            sh -c "sh openwrt/build-apk.sh $VERSION"
+          docker run --rm -v "$PWD:/work" -w /work openwrt/imagebuilder:x86-64-openwrt-25.12 \
+            sh -c 'APK_BIN=$(find / -path "*/host/bin/apk" -type f 2>/dev/null | head -n 1); export PATH="$(dirname "$APK_BIN"):$PATH"; apk --version; sh /work/openwrt/build-apk.sh '"$VERSION"
       - uses: actions/upload-artifact@v4
         with:
           name: openwrt-packages
