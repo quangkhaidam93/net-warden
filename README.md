@@ -1,6 +1,6 @@
 # Net Warden (`net-warden`)
 
-Ứng dụng giám sát, quản lý dữ liệu mạng gia đình và gửi báo cáo hàng ngày, được thiết kế cho **OpenWrt Router** + **Synology NAS**, viết bằng **Rust** (Interactive TUI + CLI + HTTP Collector) kết hợp với **OpenWrt Agent** (`.ipk` package).
+Ứng dụng giám sát, quản lý dữ liệu mạng gia đình và gửi báo cáo hàng ngày, được thiết kế cho **OpenWrt Router** + **Synology NAS**, viết bằng **Rust** (Interactive TUI + CLI + HTTP Collector) kết hợp với **OpenWrt Agent** (`.apk` cho OpenWrt 24.10+/25.12 và `.ipk` cho `opkg`).
 
 ---
 
@@ -14,10 +14,11 @@ net-warden/
 │   └── net-warden.rb               # Homebrew Formula (hỗ trợ brew install / upgrade / services)
 ├── .github/
 │   └── workflows/
-│       └── release.yml             # CI build binary macOS/Linux & package OpenWrt .ipk
+│       └── release.yml             # CI build binary macOS/Linux & package OpenWrt .ipk / .apk
 ├── openwrt/
 │   ├── Makefile                    # Makefile chuẩn OpenWrt SDK
-│   ├── build-ipk.sh                # Script đóng gói net-warden-agent_*.ipk độc lập
+│   ├── build-ipk.sh                # Script đóng gói net-warden-agent_*.ipk (opkg)
+│   ├── build-apk.sh                # Script đóng gói net-warden-agent-*.apk (apk-tools v3)
 │   └── files/
 │       ├── net-warden-agent.sh     # Script thu thập dữ liệu mạng (POSIX sh/ash)
 │       ├── net-warden.init         # procd init script (/etc/init.d/net-warden-agent)
@@ -28,6 +29,7 @@ net-warden/
     ├── config.rs                   # Đọc/ghi config.toml & override từ biến môi trường
     ├── models.rs                   # Data models (AgentPayload, Device, VLAN, Alert, Report)
     ├── oui.rs                      # Chuẩn hoá MAC & tra cứu nhà sản xuất (OUI)
+    ├── nas_nfs.rs                  # Tìm kiếm Synology NAS trên LAN, liệt kê & mount NFS
     ├── storage.rs                  # Lưu snapshot theo ngày lên NAS, SQLite state & dọn dẹp >30 ngày
     ├── collector.rs                # Axum HTTP Collector (/api/v1/ingest, /health) & watchdog nền
     ├── ai.rs                       # Client AI Summary (Gemini, OpenAI, Anthropic, Ollama)
@@ -37,7 +39,7 @@ net-warden/
     ├── report.rs                   # Tổng hợp Daily Report, gọi cleanup & gửi email
     └── tui/
         ├── mod.rs                  # Khởi tạo terminal & vòng lặp sự kiện (ratatui/crossterm)
-        ├── app.rs                  # State, lọc tìm kiếm, đánh dấu thiết bị tin cậy
+        ├── app.rs                  # State, lọc tìm kiếm, đánh dấu thiết bị tin cậy, xem theo ngày
         └── ui.rs                   # Giao diện 5 tabs (Overview, Devices, Reports, Alerts, Settings)
 ```
 
@@ -46,7 +48,7 @@ net-warden/
 ## 2. Các tính năng chính
 
 ### A. OpenWrt Agent (`net-warden-agent`)
-- **Đóng gói chuẩn OpenWrt (`.ipk`)**: Cài đặt qua `opkg install`, tự động kích hoạt và chạy nền.
+- **Đóng gói chuẩn OpenWrt**: Hỗ trợ cả **`.apk`** (`apk-tools` v3 dùng `apk mkpkg` cho OpenWrt mới) và **`.ipk`** (`opkg` cho OpenWrt cũ).
 - **Tự khởi động & tự phục hồi**: Dùng `procd` (`procd_set_param respawn 3600 5 0`) để tự chạy khi OpenWrt khởi động và tự restart nếu tiến trình gặp lỗi.
 - **Thu thập dữ liệu toàn diện**:
   - **Router & System**: Hostname, phiên bản OpenWrt, Uptime, CPU Load (`1m/5m/15m`), RAM, dung lượng `/tmp`.
@@ -58,6 +60,7 @@ net-warden/
 
 ### B. Collector & Lưu trữ Synology NAS (`net-warden serve`)
 - **HTTP Collector (`axum`)**: Nhận JSON payload qua `POST /api/v1/ingest` (xác thực qua header `X-Agent-Token`) và kiểm tra sức khoẻ qua `GET /health`.
+- **Synology NAS NFS Wizard (`net-warden nas-wizard`)**: Tự động quét mạng LAN (cổng `2049`, `5000`), liệt kê thư mục NFS đang export (`showmount -e`) và mount vào máy Linux/macOS, hoặc dùng `mode = "local"` cho thư mục đã mount/bind-mount sẵn.
 - **Lưu trữ dữ liệu theo ngày trên Synology NAS**:
   ```text
   <nas_path>/
@@ -74,7 +77,7 @@ net-warden/
 
 ### C. Daily Report HTML & AI Summary
 - **Phát hiện thiết bị mới theo từng VLAN**: So sánh thiết bị mới xuất hiện trong 24h với danh sách đã biết (`known_devices`), tra cứu nhà sản xuất qua OUI (`src/oui.rs`) và phân biệt MAC ngẫu nhiên (Private/Randomized MAC).
-- **AI Summary**: Tích hợp **Gemini**, **OpenAI**, **Anthropic**, hoặc **Ollama** local để tóm tắt tình hình mạng bằng tiếng Việt hoặc tiếng Anh (thiết bị mới theo VLAN, độ an toàn, sức khoẻ router, kết quả dọn dẹp NAS). Nếu AI API gặp lỗi, report vẫn được tạo và gửi kèm thông báo fallback.
+- **AI Summary**: Tích hợp **Gemini**, **OpenAI**, **Anthropic**, hoặc **Ollama** local để tóm tắt tình hình mạng bằng tiếng Việt hoặc tiếng Anh. Nếu AI API gặp lỗi, report vẫn được tạo và gửi kèm thông báo fallback.
 - **HTML Email Template**: Thiết kế responsive với inline CSS gồm: Header + Status badge (`HEALTHY` / `ATTENTION` / `CRITICAL`), AI Summary Card, 4 KPI Cards, bảng thiết bị mới theo từng VLAN, bảng tổng quan VLAN, thông số Router & lịch sử Alert 24h.
 
 ### D. Hệ thống Alert tức thời
@@ -88,55 +91,143 @@ Mọi cảnh báo đều được lưu vào SQLite và gửi HTML Email ngay l�
 - `WARNING`: Lỗi trong quá trình dọn dẹp NAS, tạo report hoặc gửi email report.
 
 ### E. Interactive TUI & CLI (`net-warden`)
-Chạy `net-warden` (hoặc `net-warden tui`) để mở giao diện terminal tương tác với 5 tabs:
+Chạy `net-warden` (hoặc `net-warden tui`) để mở giao diện terminal tương tác với 5 tabs (chuyển tab bằng `Tab`, `Shift+Tab` hoặc phím `1`–`5`):
 1. **Overview**: Trạng thái NAS/Agent, sức khoẻ Router, bảng VLAN và danh sách thiết bị mới trong 24h.
 2. **Devices & VLANs**: Danh sách toàn bộ thiết bị, lọc tìm kiếm (`/`), đánh dấu tin cậy (`t`).
-3. **Reports & History**: Danh sách dữ liệu theo ngày trên NAS, danh sách HTML report đã lưu, kích hoạt tạo report (`g`) hoặc dọn dẹp NAS (`c`).
+3. **Reports & History**: Danh sách dữ liệu theo ngày trên NAS, dùng `↑`/`↓` + `Enter` để **xem chi tiết thiết bị & thông số router theo từng ngày**, kích hoạt tạo report (`g`) hoặc dọn dẹp NAS (`c`).
 4. **Alerts**: Lịch sử các cảnh báo đã kích hoạt và trạng thái gửi email.
 5. **Settings**: Xem cấu hình hiện tại và kiểm tra nhanh Email (`e`) hoặc AI (`a`).
 
-**Các lệnh CLI hỗ trợ tự động hoá:**
+**Các lệnh CLI hỗ trợ:**
 - `net-warden serve`: Chạy HTTP Collector, watchdog giám sát lỗi và scheduler tự tạo Daily Report theo giờ cấu hình (`daily_time`).
 - `net-warden report [--no-email]`: Tạo Daily Report ngay lập tức + chạy cleanup `> retention_days`.
 - `net-warden cleanup [--days 30]`: Dọn dẹp thư mục dữ liệu cũ trên NAS.
-- `net-warden test-email` / `net-warden test-ai`: Kiểm tra cấu hình SMTP và AI.
+- `net-warden nas-wizard`: Wizard tìm kiếm Synology NAS trên LAN, chọn thư mục NFS và mount.
+- `net-warden test-nas` / `test-email` / `test-ai`: Kiểm tra kết nối NAS, SMTP và AI.
 - `net-warden config init|path|show`: Khởi tạo, xem đường dẫn hoặc in cấu hình (đã ẩn secrets).
 
 ---
 
-## 3. Cài đặt & Sử dụng
+## 3. Cài đặt & Cập nhật
 
-### Cài đặt CLI (Homebrew hoặc Cargo)
+### A. Collector + TUI trên macOS / Linux (Homebrew)
 ```bash
-# Build từ source
-cargo build --release
+# Cài đặt lần đầu
+brew tap quangkhaidam93/tap
+brew trust quangkhaidam93/tap
+brew install net-warden
 
-# Hoặc cài & chạy service qua Homebrew (sau khi publish tap)
-brew install quangkhaidam93/tap/net-warden
-brew services start net-warden
+# Chạy Collector dưới nền
+brew services start quangkhaidam93/tap/net-warden
+
+# Cập nhật khi có phiên bản mới
+brew update && brew upgrade net-warden
+brew services restart quangkhaidam93/tap/net-warden
 ```
 
-### Cấu hình (`config.toml`)
-Chạy wizard khởi tạo:
-```bash
-net-warden config init
+### B. OpenWrt Agent trên Router
+
+#### Trường hợp 1: OpenWrt bản mới dùng `apk` (24.10+ / 25.12+)
+```sh
+cd /tmp
+wget https://github.com/quangkhaidam93/net-warden/releases/download/v0.1.4/net-warden-agent-0.1.4-r1.apk
+apk add --allow-untrusted /tmp/net-warden-agent-0.1.4-r1.apk
 ```
-File cấu hình được lưu với quyền `0600` tại `~/.config/net-warden/config.toml` (hoặc `~/Library/Application Support/net-warden/config.toml` trên macOS). Có thể override secrets bằng biến môi trường:
+
+#### Trường hợp 2: OpenWrt dùng `opkg`
+```sh
+cd /tmp
+wget https://github.com/quangkhaidam93/net-warden/releases/download/v0.1.4/net-warden-agent_0.1.4-1_all.ipk
+opkg update && opkg install /tmp/net-warden-agent_0.1.4-1_all.ipk
+```
+*(Nếu chép file từ máy tính sang OpenWrt qua SSH, dùng `scp -O <file> root@192.168.1.1:/tmp/` vì Dropbear trên OpenWrt không có `sftp-server`).*
+
+---
+
+## 4. Hướng dẫn cấu hình chi tiết
+
+### A. Cấu hình Collector & TUI (`config.toml`)
+Chạy wizard khởi tạo `net-warden config init`, hoặc xem đường dẫn file config bằng `net-warden config path` (mặc định `~/.config/net-warden/config.toml` hoặc `~/Library/Application Support/net-warden/config.toml` trên macOS, quyền `0600`).
+
+```toml
+[collector]
+listen_addr = "0.0.0.0:8080"
+# Chuỗi bí mật dùng chung với auth_token trên OpenWrt (tạo bằng: openssl rand -hex 24)
+agent_token = "change-me-to-a-random-secret"
+
+[storage]
+# "local": thư mục cục bộ hoặc đã mount/bind-mount sẵn (Proxmox LXC, macOS Finder SMB/NFS)
+# "nfs": mount NFS trực tiếp từ Synology NAS (cấu hình qua `net-warden nas-wizard`)
+mode = "local"
+nas_path = "/home/user/net-warden-nas"
+nfs_host = ""                 # Điền tự động khi dùng mode = "nfs" (VD: "192.168.1.250")
+nfs_export = ""               # Điền tự động khi dùng mode = "nfs" (VD: "/volume1/net-warden")
+retention_days = 30           # Xoá dữ liệu cũ hơn N ngày khi tạo report
+min_free_mb = 1024
+
+[report]
+daily_time = "08:00"          # Giờ gửi Daily Report hàng ngày (HH:MM, giờ máy chạy serve)
+language = "vi"               # Ngôn ngữ report & AI Summary: "vi" hoặc "en"
+cleanup_on_report = true      # Tự động dọn dẹp > retention_days khi tạo report
+
+[alert]
+enabled = true
+heartbeat_timeout_secs = 300  # Báo CRITICAL nếu không nhận dữ liệu từ OpenWrt quá N giây
+cooldown_mins = 30            # Thời gian nghỉ giữa 2 lần gửi cùng 1 loại alert
+cpu_load_threshold = 3.0      # Báo WARNING nếu load 1m của router vượt ngưỡng
+mem_used_pct_threshold = 90.0 # Báo WARNING nếu RAM router vượt ngưỡng %
+alert_on_new_vlans = ["lan", "main"] # Gửi alert ngay khi có thiết bị lạ vào VLAN này
+
+[email]
+enabled = true
+smtp_host = "smtp.gmail.com"
+smtp_port = 587
+smtp_user = "your-email@gmail.com"
+smtp_password = "your-16-char-app-password"
+from = "Net Warden <your-email@gmail.com>"
+to = ["nhan-bao-cao@gmail.com"]
+use_starttls = true
+
+[ai]
+enabled = true
+provider = "gemini"           # "gemini", "openai", "anthropic", hoặc "ollama"
+model = "gemini-2.5-flash"
+api_key = "your-api-key"
+# base_url = "http://127.0.0.1:11434" # Tuỳ chọn cho Ollama hoặc OpenAI-compatible endpoint
+```
+
+**Biến môi trường ghi đè secrets (tuỳ chọn):**
 - `NET_WARDEN_AGENT_TOKEN`
 - `NET_WARDEN_SMTP_PASS`
 - `NET_WARDEN_AI_KEY`
-- `NET_WARDEN_CONFIG` (tuỳ chọn đường dẫn file config)
+- `NET_WARDEN_CONFIG` (đường dẫn file `config.toml` tuỳ chỉnh)
 
-### Cài đặt OpenWrt Agent (`.ipk`)
-```bash
-# Đóng gói file .ipk
-bash openwrt/build-ipk.sh 0.1.0
+**Áp dụng sau khi sửa `config.toml`:**
+- Nếu chạy bằng Homebrew service: `brew services restart quangkhaidam93/tap/net-warden`
+- Nếu chạy trực tiếp `net-warden serve`: dừng (`Ctrl+C`) rồi chạy lại.
+- Nếu đang mở TUI: nhấn `q` thoát rồi mở lại `net-warden`.
 
-# Copy và cài đặt lên router OpenWrt
-scp openwrt/dist/net-warden-agent_0.1.0-1_all.ipk root@192.168.1.1:/tmp/
-ssh root@192.168.1.1 "opkg install /tmp/net-warden-agent_0.1.0-1_all.ipk"
-```
-Sau đó chỉnh `collector_url` và `auth_token` trong `/etc/config/net-warden` trên router rồi chạy:
+---
+
+### B. Cấu hình OpenWrt Agent (`/etc/config/net-warden`)
+
+| Tham số UCI | Mặc định | Ý nghĩa |
+| :--- | :--- | :--- |
+| `enabled` | `1` | `1` = bật agent, `0` = tắt |
+| `collector_url` | `http://192.168.1.10:8080/api/v1/ingest` | Địa chỉ HTTP Collector |
+| `auth_token` | `change-me-to-a-random-secret` | Khớp với `collector.agent_token` trong `config.toml` |
+| `agent_id` | `openwrt-main` | Tên định danh router gửi về Collector |
+| `interval_sec` | `60` | Chu kỳ thu thập & gửi dữ liệu (giây) |
+| `ping_target` | `1.1.1.1` | IP kiểm tra độ trễ WAN (`latency_ms`) |
+| `buffer_dir` | `/tmp/net-warden-buffer` | Thư mục RAM lưu tạm khi mất kết nối Collector |
+| `max_buffer_files` | `30` | Số lượng snapshot tối đa giữ trong buffer |
+
+**Ví dụ cấu hình & áp dụng ngay trên OpenWrt:**
 ```sh
+uci set net-warden.main.collector_url='http://192.168.1.10:8080/api/v1/ingest'
+uci set net-warden.main.auth_token='chuoi-bi-mat-cua-ban'
+uci set net-warden.main.interval_sec='60'
+uci commit net-warden
 /etc/init.d/net-warden-agent restart
 ```
+> **Lưu ý:** Nếu đặt `interval_sec >= 300`, hãy tăng `alert.heartbeat_timeout_secs` trong `config.toml` lên cao hơn (ví dụ `900`) để tránh báo nhầm Alert Agent offline.
