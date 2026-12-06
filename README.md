@@ -211,24 +211,47 @@ api_key = "your-api-key"
 
 ### B. Cấu hình OpenWrt Agent (`/etc/config/net-warden`)
 
-| Tham số UCI | Mặc định | Ý nghĩa |
-| :--- | :--- | :--- |
-| `enabled` | `1` | `1` = bật agent, `0` = tắt |
-| `collector_url` | `http://192.168.1.10:8080/api/v1/ingest` | Địa chỉ HTTP Collector |
-| `auth_token` | `change-me-to-a-random-secret` | Khớp với `collector.agent_token` trong `config.toml` |
-| `agent_id` | `openwrt-main` | Tên định danh router gửi về Collector |
-| `interval_sec` | `60` | Chu kỳ thu thập & gửi dữ liệu (giây) |
-| `ping_target` | `1.1.1.1` | IP kiểm tra độ trễ WAN (`latency_ms`) |
-| `buffer_dir` | `/tmp/net-warden-buffer` | Thư mục RAM lưu tạm khi mất kết nối Collector |
-| `max_buffer_files` | `30` | Số lượng snapshot tối đa giữ trong buffer |
+File cấu hình UCI trên router nằm tại `/etc/config/net-warden`:
 
-**Ví dụ cấu hình & áp dụng ngay trên OpenWrt:**
 ```sh
+config agent 'main'
+	option enabled '1'
+	option collector_url 'http://192.168.1.10:8080/api/v1/ingest'
+	option auth_token 'change-me-to-a-random-secret'
+	option agent_id 'openwrt-main'
+	option interval_sec '60'
+	option ping_target '1.1.1.1'
+	option buffer_dir '/tmp/net-warden-buffer'
+	option max_buffer_files '30'
+```
+
+| Tham số UCI (`net-warden.main.*`) | Biến môi trường (khi chạy ngoài OpenWrt) | Mặc định | Ý nghĩa |
+| :--- | :--- | :--- | :--- |
+| `enabled` | — | `1` | `1` = bật agent, `0` = tắt |
+| `collector_url` | `NET_WARDEN_COLLECTOR_URL` | `http://192.168.1.10:8080/api/v1/ingest` | Địa chỉ HTTP Collector (dùng IP LAN thật của máy Collector) |
+| `auth_token` | `NET_WARDEN_AGENT_TOKEN` | `change-me-to-a-random-secret` | Khớp với `collector.agent_token` trong `config.toml` |
+| `agent_id` | `NET_WARDEN_AGENT_ID` | `openwrt-main` | Tên định danh router gửi về Collector |
+| `interval_sec` | `NET_WARDEN_INTERVAL` | `60` | Chu kỳ thu thập & gửi dữ liệu (giây) |
+| `ping_target` | `NET_WARDEN_PING_TARGET` | `1.1.1.1` | IP kiểm tra độ trễ WAN (`latency_ms`), để trống nếu không muốn ping |
+| `buffer_dir` | `NET_WARDEN_BUFFER_DIR` | `/tmp/net-warden-buffer` | Thư mục RAM lưu tạm khi mất kết nối Collector |
+| `max_buffer_files` | `NET_WARDEN_MAX_BUFFER` | `30` | Số lượng snapshot tối đa giữ trong buffer |
+
+**Các lệnh cấu hình & quản lý service trên OpenWrt:**
+```sh
+# Xem toàn bộ cấu hình hiện tại
+uci show net-warden
+
+# Chỉnh sửa cấu hình và lưu lại
 uci set net-warden.main.collector_url='http://192.168.1.10:8080/api/v1/ingest'
 uci set net-warden.main.auth_token='chuoi-bi-mat-cua-ban'
 uci set net-warden.main.interval_sec='60'
 uci commit net-warden
-/etc/init.d/net-warden-agent restart
+
+# Áp dụng cấu hình mới / quản lý service
+/etc/init.d/net-warden-agent restart   # start | stop | restart | enable | disable
+
+# Chạy thu thập thử 1 lần ra JSON (không gửi)
+/usr/bin/net-warden-agent --once
 ```
 > **Lưu ý:** Nếu đặt `interval_sec >= 300`, hãy tăng `alert.heartbeat_timeout_secs` trong `config.toml` lên cao hơn (ví dụ `900`) để tránh báo nhầm Alert Agent offline.
 
