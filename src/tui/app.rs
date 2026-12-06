@@ -42,6 +42,16 @@ impl Tab {
             Tab::Settings => Tab::Overview,
         }
     }
+
+    pub fn prev(self) -> Self {
+        match self {
+            Tab::Overview => Tab::Settings,
+            Tab::Devices => Tab::Overview,
+            Tab::Reports => Tab::Devices,
+            Tab::Alerts => Tab::Reports,
+            Tab::Settings => Tab::Alerts,
+        }
+    }
 }
 
 pub struct TuiApp {

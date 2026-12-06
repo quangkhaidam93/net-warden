@@ -75,6 +75,7 @@ async fn event_loop(
                 match key.code {
                     KeyCode::Char('q') => app.should_quit = true,
                     KeyCode::Tab => app.active_tab = app.active_tab.next(),
+                    KeyCode::BackTab => app.active_tab = app.active_tab.prev(),
                     KeyCode::Char('1') => app.active_tab = Tab::Overview,
                     KeyCode::Char('2') => app.active_tab = Tab::Devices,
                     KeyCode::Char('3') => app.active_tab = Tab::Reports,

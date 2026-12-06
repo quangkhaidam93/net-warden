@@ -474,10 +474,21 @@ fn render_alerts(f: &mut Frame, app: &TuiApp, area: Rect) {
 }
 
 fn render_settings(f: &mut Frame, app: &TuiApp, area: Rect) {
+    let storage_line = if app.cfg.storage.mode.eq_ignore_ascii_case("nfs") {
+        format!(
+            "Synology NAS (NFS): {}:{} -> {}",
+            app.cfg.storage.nfs_host,
+            app.cfg.storage.nfs_export,
+            app.cfg.storage.nas_path.display()
+        )
+    } else {
+        format!("Synology NAS (Local): {}", app.cfg.storage.nas_path.display())
+    };
+
     let lines = vec![
         Line::from(format!("Config File: {}", app.cfg_path.display())),
         Line::from(format!("Collector Listen Addr: {}", app.cfg.collector.listen_addr)),
-        Line::from(format!("Synology NAS Path: {}", app.cfg.storage.nas_path.display())),
+        Line::from(storage_line),
         Line::from(format!("Retention Days: {} days", app.cfg.storage.retention_days)),
         Line::from(format!(
             "Daily Report: {} (Language: {}, Cleanup on report: {})",

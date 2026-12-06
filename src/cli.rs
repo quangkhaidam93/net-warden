@@ -37,6 +37,10 @@ pub enum Commands {
     TestEmail,
     /// Test AI provider connectivity
     TestAi,
+    /// Test Synology NAS storage connection (local path or NFS mount)
+    TestNas,
+    /// Interactive wizard to discover Synology NAS on LAN, pick an NFS share, and mount it
+    NasWizard,
     /// Manage configuration file
     Config {
         #[command(subcommand)]

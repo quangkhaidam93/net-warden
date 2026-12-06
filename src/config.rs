@@ -23,8 +23,14 @@ pub struct CollectorConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StorageConfig {
-    /// Root path on Synology NAS (e.g. /Volumes/net-warden or /mnt/nas/net-warden)
+    /// Storage mode: "local" (mounted path) or "nfs" (Synology NFS mount)
+    pub mode: String,
+    /// Root path on mounted NAS (or local mount point for NFS)
     pub nas_path: PathBuf,
+    /// Synology NAS IP or hostname for NFS mount (used when mode = "nfs")
+    pub nfs_host: String,
+    /// Synology NFS export path (e.g. "/volume1/net-warden")
+    pub nfs_export: String,
     /// Number of daily folders to keep before deleting during report generation
     pub retention_days: u32,
     /// Minimum free space warning threshold in MB
@@ -106,7 +112,10 @@ impl Default for StorageConfig {
             .unwrap_or_else(|| PathBuf::from("."))
             .join("net-warden-nas");
         Self {
+            mode: "local".to_string(),
             nas_path: default_nas,
+            nfs_host: String::new(),
+            nfs_export: String::new(),
             retention_days: 30,
             min_free_mb: 1024,
         }

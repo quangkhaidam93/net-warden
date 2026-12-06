@@ -5,6 +5,7 @@ mod collector;
 mod config;
 mod email;
 mod models;
+mod nas_nfs;
 mod oui;
 mod report;
 mod storage;
@@ -100,6 +101,24 @@ async fn main() -> Result<()> {
             let reply = ai.test_connection().await?;
             println!("AI Response: {reply}");
         }
+        Some(Commands::TestNas) => {
+            let storage = Storage::open(&cfg.storage.nas_path)?;
+            storage.check_nas_writable()?;
+            if cfg.storage.mode.eq_ignore_ascii_case("nfs") {
+                println!(
+                    "Synology NAS NFS mount OK ({}:{} -> {})",
+                    cfg.storage.nfs_host,
+                    cfg.storage.nfs_export,
+                    cfg.storage.nas_path.display()
+                );
+            } else {
+                println!("Local NAS storage path OK ({})", cfg.storage.nas_path.display());
+            }
+        }
+        Some(Commands::NasWizard) => {
+            let mut cfg_mut = cfg.clone();
+            nas_nfs::run_nfs_wizard(&mut cfg_mut, &cfg_path).await?;
+        }
         Some(Commands::Config { action }) => match action {
             ConfigAction::Path => {
                 println!("{}", cfg_path.display());
@@ -118,7 +137,7 @@ async fn main() -> Result<()> {
                 println!("{}", toml::to_string_pretty(&redacted)?);
             }
             ConfigAction::Init => {
-                interactive_config_init(&cfg_path)?;
+                interactive_config_init(&cfg_path).await?;
             }
         },
     }
@@ -139,17 +158,25 @@ fn prompt(label: &str, default: &str) -> Result<String> {
     }
 }
 
-fn interactive_config_init(path: &PathBuf) -> Result<()> {
+async fn interactive_config_init(path: &PathBuf) -> Result<()> {
     println!("Initializing Net Warden config at {}", path.display());
     let mut cfg = AppConfig::default();
 
     cfg.collector.listen_addr = prompt("Collector listen address", &cfg.collector.listen_addr)?;
     cfg.collector.agent_token = prompt("Agent auth token", &cfg.collector.agent_token)?;
-    let nas_str = prompt(
-        "Synology NAS storage path",
-        &cfg.storage.nas_path.display().to_string(),
+    cfg.storage.mode = prompt(
+        "Synology NAS mode (nfs, local)",
+        "nfs",
     )?;
-    cfg.storage.nas_path = PathBuf::from(nas_str);
+    if cfg.storage.mode.eq_ignore_ascii_case("nfs") {
+        nas_nfs::run_nfs_wizard(&mut cfg, path).await?;
+    } else {
+        let nas_str = prompt(
+            "Synology NAS storage path",
+            &cfg.storage.nas_path.display().to_string(),
+        )?;
+        cfg.storage.nas_path = PathBuf::from(nas_str);
+    }
     cfg.storage.retention_days = prompt("Retention days", &cfg.storage.retention_days.to_string())?
         .parse()
         .unwrap_or(30);
