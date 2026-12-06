@@ -135,13 +135,23 @@ pub async fn discover_local_nas() -> Vec<DiscoveredNas> {
     found
 }
 
+fn find_showmount_bin() -> &'static str {
+    for candidate in ["/sbin/showmount", "/usr/sbin/showmount", "/usr/local/sbin/showmount"] {
+        if Path::new(candidate).exists() {
+            return candidate;
+        }
+    }
+    "showmount"
+}
+
 /// Query NFS exports on a Synology NAS using `showmount -e <host>`.
 pub fn list_nfs_exports(host: &str) -> Result<Vec<NfsExport>> {
-    let out = Command::new("showmount")
+    let bin = find_showmount_bin();
+    let out = Command::new(bin)
         .arg("-e")
         .arg(host)
         .output()
-        .context("Failed to execute `showmount -e` (is nfs-common / rpcbind installed?)")?;
+        .with_context(|| format!("Failed to execute `{bin} -e` (is nfs-common / rpcbind installed?)"))?;
 
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
