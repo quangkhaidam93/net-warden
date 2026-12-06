@@ -44,7 +44,8 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           bash openwrt/build-ipk.sh "$VERSION"
-          bash openwrt/build-apk.sh "$VERSION"
+          docker run --rm -v "$PWD:/work" -w /work openwrt/rootfs:x86-64-snapshot \
+            sh -c "sh openwrt/build-apk.sh $VERSION"
       - uses: actions/upload-artifact@v4
         with:
           name: openwrt-packages
