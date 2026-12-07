@@ -1,4 +1,5 @@
 use crate::alert::AlertManager;
+use crate::aruba::ArubaClient;
 use crate::config::AppConfig;
 use crate::models::{AgentPayload, AlertSeverity};
 use crate::report::run_daily_report;
@@ -36,6 +37,15 @@ pub async fn run_server(cfg: AppConfig, storage: Storage) -> Result<()> {
     tokio::spawn(async move {
         background_watchdog(bg_cfg, bg_storage, bg_alerts).await;
     });
+
+    // Spawn Aruba Instant (IAP) Wi-Fi client poller if enabled
+    if cfg.aruba.enabled {
+        let aruba_cfg = cfg.aruba.clone();
+        let aruba_storage = storage.clone();
+        tokio::spawn(async move {
+            aruba_poller(aruba_cfg, aruba_storage).await;
+        });
+    }
 
     let app = Router::new()
         .route("/health", get(health_handler))
@@ -269,6 +279,38 @@ async fn background_watchdog(cfg: AppConfig, storage: Storage, alerts: Arc<Alert
                         )
                         .await;
                 }
+            }
+        }
+    }
+}
+
+async fn aruba_poller(aruba_cfg: crate::config::ArubaConfig, storage: Storage) {
+    let client = match ArubaClient::new(aruba_cfg.clone()) {
+        Ok(c) if c.is_enabled() => c,
+        Ok(_) => return,
+        Err(err) => {
+            error!("Failed to initialize Aruba IAP client: {err:#}");
+            return;
+        }
+    };
+
+    let poll_secs = aruba_cfg.poll_interval_secs.max(15);
+    let mut interval = tokio::time::interval(std::time::Duration::from_secs(poll_secs));
+    info!(
+        "Aruba Instant (IAP) poller started for {}:{} (every {}s)",
+        aruba_cfg.host, aruba_cfg.port, poll_secs
+    );
+
+    loop {
+        interval.tick().await;
+        match client.fetch_wifi_clients().await {
+            Ok(clients) => {
+                if let Err(err) = storage.upsert_wifi_clients(&clients) {
+                    error!("Failed to save Aruba Wi-Fi clients: {err:#}");
+                }
+            }
+            Err(err) => {
+                error!("Aruba IAP poll failed: {err:#}");
             }
         }
     }

@@ -77,6 +77,9 @@ pub struct TuiApp {
     pub selected_vlan_idx: usize,
     pub vlan_edit_mode: bool,
     pub vlan_edit_input: String,
+    pub selected_setting_idx: usize,
+    pub setting_edit_mode: bool,
+    pub setting_edit_input: String,
     pub search_mode: bool,
     pub search_query: String,
     pub status_msg: String,
@@ -103,6 +106,9 @@ impl TuiApp {
             selected_vlan_idx: 0,
             vlan_edit_mode: false,
             vlan_edit_input: String::new(),
+            selected_setting_idx: 0,
+            setting_edit_mode: false,
+            setting_edit_input: String::new(),
             search_mode: false,
             search_query: String::new(),
             status_msg: "Ready".to_string(),
@@ -171,6 +177,150 @@ impl TuiApp {
         }
         if let Err(err) = self.cfg.save(&self.cfg_path) {
             self.status_msg = format!("Error saving config: {err}");
+        }
+    }
+
+    pub fn settings_items(&self) -> Vec<(&'static str, String, bool)> {
+        let mask = |s: &str| -> String {
+            if s.is_empty() {
+                "(empty)".to_string()
+            } else {
+                "********".to_string()
+            }
+        };
+        vec![
+            ("Collector Listen Addr", self.cfg.collector.listen_addr.clone(), false),
+            ("Collector Agent Token", mask(&self.cfg.collector.agent_token), true),
+            ("Storage Mode (local/nfs)", self.cfg.storage.mode.clone(), false),
+            ("Storage NAS Path", self.cfg.storage.nas_path.display().to_string(), false),
+            ("Storage Retention Days", self.cfg.storage.retention_days.to_string(), false),
+            ("Report Daily Time (HH:MM)", self.cfg.report.daily_time.clone(), false),
+            ("Report Language (vi/en)", self.cfg.report.language.clone(), false),
+            ("Alert Enabled", self.cfg.alert.enabled.to_string(), false),
+            ("Alert Heartbeat Timeout (s)", self.cfg.alert.heartbeat_timeout_secs.to_string(), false),
+            ("Email Enabled", self.cfg.email.enabled.to_string(), false),
+            ("Email SMTP Host", self.cfg.email.smtp_host.clone(), false),
+            ("Email SMTP Port", self.cfg.email.smtp_port.to_string(), false),
+            ("Email SMTP User", self.cfg.email.smtp_user.clone(), false),
+            ("Email SMTP Password", mask(&self.cfg.email.smtp_password), true),
+            ("Email From", self.cfg.email.from.clone(), false),
+            ("Email To (comma-sep)", self.cfg.email.to.join(", "), false),
+            ("AI Enabled", self.cfg.ai.enabled.to_string(), false),
+            ("AI Provider", self.cfg.ai.provider.clone(), false),
+            ("AI Model", self.cfg.ai.model.clone(), false),
+            ("AI API Key", mask(&self.cfg.ai.api_key), true),
+            ("Aruba IAP Enabled", self.cfg.aruba.enabled.to_string(), false),
+            ("Aruba IAP Host IP", self.cfg.aruba.host.clone(), false),
+            ("Aruba IAP Port", self.cfg.aruba.port.to_string(), false),
+            ("Aruba IAP Username", self.cfg.aruba.username.clone(), false),
+            ("Aruba IAP Password", mask(&self.cfg.aruba.password), true),
+        ]
+    }
+
+    pub fn begin_edit_selected_setting(&mut self) {
+        let idx = self.selected_setting_idx;
+        let toggle_val = match idx {
+            7 => {
+                self.cfg.alert.enabled = !self.cfg.alert.enabled;
+                Some(self.cfg.alert.enabled.to_string())
+            }
+            9 => {
+                self.cfg.email.enabled = !self.cfg.email.enabled;
+                Some(self.cfg.email.enabled.to_string())
+            }
+            16 => {
+                self.cfg.ai.enabled = !self.cfg.ai.enabled;
+                Some(self.cfg.ai.enabled.to_string())
+            }
+            20 => {
+                self.cfg.aruba.enabled = !self.cfg.aruba.enabled;
+                Some(self.cfg.aruba.enabled.to_string())
+            }
+            _ => None,
+        };
+
+        if let Some(new_val) = toggle_val {
+            match self.cfg.save(&self.cfg_path) {
+                Ok(()) => self.status_msg = format!("Toggled setting -> {new_val} (saved)"),
+                Err(err) => self.status_msg = format!("Error saving config: {err}"),
+            }
+            return;
+        }
+
+        let items = self.settings_items();
+        if let Some((_, val, is_secret)) = items.get(idx) {
+            self.setting_edit_input = if *is_secret { String::new() } else { val.clone() };
+            self.setting_edit_mode = true;
+        }
+    }
+
+    pub fn save_selected_setting(&mut self, raw: &str) {
+        let v = raw.trim().to_string();
+        match self.selected_setting_idx {
+            0 => self.cfg.collector.listen_addr = v,
+            1 => self.cfg.collector.agent_token = v,
+            2 => self.cfg.storage.mode = v,
+            3 => self.cfg.storage.nas_path = PathBuf::from(v),
+            4 => {
+                if let Ok(n) = v.parse() {
+                    self.cfg.storage.retention_days = n;
+                }
+            }
+            5 => self.cfg.report.daily_time = v,
+            6 => self.cfg.report.language = v,
+            8 => {
+                if let Ok(n) = v.parse() {
+                    self.cfg.alert.heartbeat_timeout_secs = n;
+                }
+            }
+            10 => self.cfg.email.smtp_host = v,
+            11 => {
+                if let Ok(n) = v.parse() {
+                    self.cfg.email.smtp_port = n;
+                }
+            }
+            12 => self.cfg.email.smtp_user = v,
+            13 => self.cfg.email.smtp_password = v,
+            14 => self.cfg.email.from = v,
+            15 => {
+                self.cfg.email.to = v
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+            }
+            17 => self.cfg.ai.provider = v,
+            18 => self.cfg.ai.model = v,
+            19 => self.cfg.ai.api_key = v,
+            21 => self.cfg.aruba.host = v,
+            22 => {
+                if let Ok(n) = v.parse() {
+                    self.cfg.aruba.port = n;
+                }
+            }
+            23 => self.cfg.aruba.username = v,
+            24 => self.cfg.aruba.password = v,
+            _ => {}
+        }
+
+        match self.cfg.save(&self.cfg_path) {
+            Ok(()) => self.status_msg = format!("Saved config to {}", self.cfg_path.display()),
+            Err(err) => self.status_msg = format!("Error saving config: {err}"),
+        }
+    }
+
+    pub fn encrypt_all_secrets(&mut self) {
+        match self.cfg.encrypt_secrets_and_save(&self.cfg_path) {
+            Ok(n) => {
+                // Reload decrypted into memory while keeping disk encrypted
+                if let Ok((reloaded, _)) = AppConfig::load(Some(&self.cfg_path)) {
+                    self.cfg = reloaded;
+                }
+                self.status_msg = format!("Encrypted {n} secret(s) in config.toml");
+            }
+            Err(err) => {
+                self.status_msg = format!("Encrypt error: {err}");
+            }
         }
     }
 

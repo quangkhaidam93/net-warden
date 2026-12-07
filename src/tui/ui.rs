@@ -480,53 +480,73 @@ fn render_alerts(f: &mut Frame, app: &TuiApp, area: Rect) {
 }
 
 fn render_settings(f: &mut Frame, app: &TuiApp, area: Rect) {
-    let storage_line = if app.cfg.storage.mode.eq_ignore_ascii_case("nfs") {
-        format!(
-            "Synology NAS (NFS): {}:{} -> {}",
-            app.cfg.storage.nfs_host,
-            app.cfg.storage.nfs_export,
-            app.cfg.storage.nas_path.display()
-        )
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(3), Constraint::Min(8)])
+        .split(area);
+
+    let items = app.settings_items();
+    let header_text = if app.setting_edit_mode {
+        let label = items
+            .get(app.selected_setting_idx)
+            .map(|(k, _, _)| *k)
+            .unwrap_or("Setting");
+        let is_secret = items
+            .get(app.selected_setting_idx)
+            .map(|(_, _, s)| *s)
+            .unwrap_or(false);
+        let display_val = if is_secret {
+            "*".repeat(app.setting_edit_input.chars().count())
+        } else {
+            app.setting_edit_input.clone()
+        };
+        format!("Editing '{label}': {display_val}_   (Enter: Save, Esc: Cancel)")
     } else {
-        format!("Synology NAS (Local): {}", app.cfg.storage.nas_path.display())
+        format!(
+            "↑/↓: Select  |  Enter/Space: Edit or Toggle  |  K: Encrypt secrets  |  File: {}",
+            app.cfg_path.display()
+        )
     };
 
-    let lines = vec![
-        Line::from(format!("Config File: {}", app.cfg_path.display())),
-        Line::from(format!("Collector Listen Addr: {}", app.cfg.collector.listen_addr)),
-        Line::from(storage_line),
-        Line::from(format!("Retention Days: {} days", app.cfg.storage.retention_days)),
-        Line::from(format!(
-            "Daily Report: {} (Language: {}, Cleanup on report: {})",
-            app.cfg.report.daily_time, app.cfg.report.language, app.cfg.report.cleanup_on_report
-        )),
-        Line::from(format!(
-            "Email SMTP: {} ({}:{}, enabled={})",
-            app.cfg.email.smtp_host,
-            app.cfg.email.smtp_port,
-            app.cfg.email.from,
-            app.cfg.email.enabled
-        )),
-        Line::from(format!(
-            "AI Summary: provider={} model={} (enabled={})",
-            app.cfg.ai.provider, app.cfg.ai.model, app.cfg.ai.enabled
-        )),
-        Line::from(format!(
-            "Alert Thresholds: heartbeat={}s, cooldown={}m, CPU>{:.1}, RAM>{:.0}%, sensitive VLANs={:?}",
-            app.cfg.alert.heartbeat_timeout_secs,
-            app.cfg.alert.cooldown_mins,
-            app.cfg.alert.cpu_load_threshold,
-            app.cfg.alert.mem_used_pct_threshold,
-            app.cfg.alert.alert_on_new_vlans
-        )),
-        Line::from(""),
-        Line::from("Actions: press 'e' to test Email, 'a' to test AI, 'g' to run Daily Report now, 'c' to run NAS Cleanup."),
-    ];
+    let header = Paragraph::new(header_text)
+        .block(Block::default().borders(Borders::ALL).title("Interactive Settings (Shortcut: S or 5)"));
+    f.render_widget(header, chunks[0]);
 
-    let p = Paragraph::new(lines)
-        .block(Block::default().borders(Borders::ALL).title("Settings"))
-        .wrap(Wrap { trim: true });
-    f.render_widget(p, area);
+    // Window rows around selected_setting_idx so it fits nicely on smaller terminals
+    let visible_rows = chunks[1].height.saturating_sub(3) as usize;
+    let start = if visible_rows > 0 && app.selected_setting_idx >= visible_rows {
+        app.selected_setting_idx + 1 - visible_rows
+    } else {
+        0
+    };
+
+    let rows: Vec<Row> = items
+        .iter()
+        .enumerate()
+        .skip(start)
+        .map(|(idx, (key, val, _))| {
+            let style = if idx == app.selected_setting_idx {
+                Style::default()
+                    .bg(Color::DarkGray)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            Row::new(vec![Cell::from(*key), Cell::from(val.clone())]).style(style)
+        })
+        .collect();
+
+    let table = Table::new(rows, [Constraint::Length(30), Constraint::Min(30)])
+        .header(
+            Row::new(vec!["Setting", "Value"])
+                .style(Style::default().add_modifier(Modifier::BOLD)),
+        )
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title("Configuration (e:TestEmail, a:TestAI, g:RunReport)"),
+        );
+    f.render_widget(table, chunks[1]);
 }
 
 fn render_vlan_map(f: &mut Frame, app: &TuiApp, area: Rect) {
@@ -613,7 +633,7 @@ fn render_vlan_map(f: &mut Frame, app: &TuiApp, area: Rect) {
 fn render_footer(f: &mut Frame, app: &TuiApp, area: Rect) {
     let text = Line::from(vec![
         Span::styled(
-            " q:Quit  Tab/Shift+Tab/1-6:Tabs  r:Refresh  g:RunReport  c:Cleanup  e:TestEmail  a:TestAI ",
+            " q:Quit  Tab/Shift+Tab/1-6:Tabs  S:Settings  r:Refresh  g:RunReport  c:Cleanup  e:TestEmail  a:TestAI ",
             Style::default().fg(Color::Yellow),
         ),
         Span::raw(" | "),

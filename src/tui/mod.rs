@@ -95,6 +95,29 @@ async fn event_loop(
                     continue;
                 }
 
+                if app.setting_edit_mode {
+                    match key.code {
+                        KeyCode::Enter => {
+                            let val = app.setting_edit_input.clone();
+                            app.save_selected_setting(&val);
+                            app.setting_edit_mode = false;
+                            app.setting_edit_input.clear();
+                        }
+                        KeyCode::Esc => {
+                            app.setting_edit_mode = false;
+                            app.setting_edit_input.clear();
+                        }
+                        KeyCode::Backspace => {
+                            app.setting_edit_input.pop();
+                        }
+                        KeyCode::Char(c) => {
+                            app.setting_edit_input.push(c);
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+
                 match key.code {
                     KeyCode::Char('q') => app.should_quit = true,
                     KeyCode::Tab => app.active_tab = app.active_tab.next(),
@@ -103,7 +126,9 @@ async fn event_loop(
                     KeyCode::Char('2') => app.active_tab = Tab::Devices,
                     KeyCode::Char('3') => app.active_tab = Tab::Reports,
                     KeyCode::Char('4') => app.active_tab = Tab::Alerts,
-                    KeyCode::Char('5') => app.active_tab = Tab::Settings,
+                    KeyCode::Char('5') | KeyCode::Char('S') | KeyCode::Char('s') => {
+                        app.active_tab = Tab::Settings;
+                    }
                     KeyCode::Char('6') => app.active_tab = Tab::VlanMap,
                     KeyCode::Char('r') => {
                         app.refresh();
@@ -164,6 +189,23 @@ async fn event_loop(
                     }
                     KeyCode::Char('x') if app.active_tab == Tab::VlanMap => {
                         app.save_selected_vlan_mapping(None);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') if app.active_tab == Tab::Settings => {
+                        let max = app.settings_items().len();
+                        if max > 0 && app.selected_setting_idx + 1 < max {
+                            app.selected_setting_idx += 1;
+                        }
+                    }
+                    KeyCode::Up | KeyCode::Char('k') if app.active_tab == Tab::Settings => {
+                        if app.selected_setting_idx > 0 {
+                            app.selected_setting_idx -= 1;
+                        }
+                    }
+                    KeyCode::Enter | KeyCode::Char(' ') if app.active_tab == Tab::Settings => {
+                        app.begin_edit_selected_setting();
+                    }
+                    KeyCode::Char('K') if app.active_tab == Tab::Settings => {
+                        app.encrypt_all_secrets();
                     }
                     KeyCode::Char('t') if app.active_tab == Tab::Devices => {
                         app.toggle_selected_device_trusted();

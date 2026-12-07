@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub collector: CollectorConfig,
@@ -12,6 +12,7 @@ pub struct AppConfig {
     pub alert: AlertConfig,
     pub email: EmailConfig,
     pub ai: AiConfig,
+    pub aruba: ArubaConfig,
     /// Map raw OpenWrt VLAN/interface names (e.g. "br-lan", "eth0.20") to friendly names (e.g. "Home", "IoT")
     pub vlan_names: HashMap<String, String>,
 }
@@ -87,18 +88,18 @@ pub struct AiConfig {
     pub base_url: Option<String>,
 }
 
-impl Default for AppConfig {
-    fn default() -> Self {
-        Self {
-            collector: CollectorConfig::default(),
-            storage: StorageConfig::default(),
-            report: ReportConfig::default(),
-            alert: AlertConfig::default(),
-            email: EmailConfig::default(),
-            ai: AiConfig::default(),
-            vlan_names: HashMap::new(),
-        }
-    }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArubaConfig {
+    pub enabled: bool,
+    /// Aruba Instant (IAP) Virtual Controller / Master IP
+    pub host: String,
+    /// REST API port (default 4343)
+    pub port: u16,
+    pub username: String,
+    pub password: String,
+    pub poll_interval_secs: u64,
+    pub accept_invalid_certs: bool,
 }
 
 impl Default for CollectorConfig {
@@ -176,6 +177,20 @@ impl Default for AiConfig {
     }
 }
 
+impl Default for ArubaConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            host: String::new(),
+            port: 4343,
+            username: "admin".to_string(),
+            password: String::new(),
+            poll_interval_secs: 60,
+            accept_invalid_certs: true,
+        }
+    }
+}
+
 impl AppConfig {
     /// Resolve friendly VLAN name if mapped, otherwise return raw VLAN name.
     pub fn display_vlan(&self, raw: &str) -> String {
@@ -223,6 +238,26 @@ impl AppConfig {
             AppConfig::default()
         };
 
+        // Decrypt any `enc:v1:...` secrets stored in config.toml
+        let has_encrypted = [
+            cfg.collector.agent_token.as_str(),
+            cfg.email.smtp_password.as_str(),
+            cfg.ai.api_key.as_str(),
+            cfg.aruba.password.as_str(),
+        ]
+        .iter()
+        .any(|v| crate::crypto::is_encrypted(v));
+
+        if has_encrypted {
+            let key = crate::crypto::resolve_master_key(&path, false)?;
+            cfg.collector.agent_token =
+                crate::crypto::decrypt_secret(&key, &cfg.collector.agent_token)?;
+            cfg.email.smtp_password =
+                crate::crypto::decrypt_secret(&key, &cfg.email.smtp_password)?;
+            cfg.ai.api_key = crate::crypto::decrypt_secret(&key, &cfg.ai.api_key)?;
+            cfg.aruba.password = crate::crypto::decrypt_secret(&key, &cfg.aruba.password)?;
+        }
+
         // Apply environment variable overrides for secrets
         if let Ok(v) = std::env::var("NET_WARDEN_AGENT_TOKEN") {
             if !v.is_empty() {
@@ -239,6 +274,11 @@ impl AppConfig {
                 cfg.ai.api_key = v;
             }
         }
+        if let Ok(v) = std::env::var("NET_WARDEN_ARUBA_PASS") {
+            if !v.is_empty() {
+                cfg.aruba.password = v;
+            }
+        }
 
         Ok((cfg, path))
     }
@@ -248,7 +288,23 @@ impl AppConfig {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("Failed to create config dir {}", parent.display()))?;
         }
-        let content = toml::to_string_pretty(self).context("Failed to serialize config")?;
+
+        // If a master key already exists, keep secrets encrypted on disk even when saving from TUI
+        let mut to_save = self.clone();
+        if let Ok(key) = crate::crypto::resolve_master_key(path, false) {
+            for field in [
+                &mut to_save.collector.agent_token,
+                &mut to_save.email.smtp_password,
+                &mut to_save.ai.api_key,
+                &mut to_save.aruba.password,
+            ] {
+                if !field.is_empty() && !crate::crypto::is_encrypted(field) {
+                    *field = crate::crypto::encrypt_secret(&key, field)?;
+                }
+            }
+        }
+
+        let content = toml::to_string_pretty(&to_save).context("Failed to serialize config")?;
         std::fs::write(path, content)
             .with_context(|| format!("Failed to write config {}", path.display()))?;
 
@@ -260,5 +316,26 @@ impl AppConfig {
         }
 
         Ok(())
+    }
+
+    /// Encrypt all non-empty plaintext secrets in memory and save `config.toml` with `enc:v1:...` values.
+    pub fn encrypt_secrets_and_save(&mut self, path: &Path) -> Result<usize> {
+        let key = crate::crypto::resolve_master_key(path, true)?;
+        let mut count = 0usize;
+
+        for field in [
+            &mut self.collector.agent_token,
+            &mut self.email.smtp_password,
+            &mut self.ai.api_key,
+            &mut self.aruba.password,
+        ] {
+            if !field.is_empty() && !crate::crypto::is_encrypted(field) {
+                *field = crate::crypto::encrypt_secret(&key, field)?;
+                count += 1;
+            }
+        }
+
+        self.save(path)?;
+        Ok(count)
     }
 }

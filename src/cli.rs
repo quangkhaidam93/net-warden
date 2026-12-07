@@ -39,6 +39,8 @@ pub enum Commands {
     TestAi,
     /// Test Synology NAS storage connection (local path or NFS mount)
     TestNas,
+    /// Test Aruba Instant (IAP) Wi-Fi client discovery
+    TestAruba,
     /// Interactive wizard to discover Synology NAS on LAN, pick an NFS share, and mount it
     NasWizard,
     /// Manage configuration file
@@ -56,4 +58,6 @@ pub enum ConfigAction {
     Path,
     /// Print the current configuration (with secrets redacted)
     Show,
+    /// Encrypt plaintext secrets (passwords, tokens, API keys) in config.toml
+    Encrypt,
 }

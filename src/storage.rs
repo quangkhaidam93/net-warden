@@ -1,10 +1,10 @@
 use crate::models::{
     AgentPayload, AlertEvent, AlertSeverity, CleanupSummary, DailyReportData, KnownDevice,
-    NewDeviceReport, SystemInfo, VlanInterface, VlanReportSummary,
+    NewDeviceReport, SystemInfo, VlanInterface, VlanReportSummary, WifiClient,
 };
 use crate::oui::{lookup_vendor, normalize_mac};
 use anyhow::{Context, Result};
-use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Local, NaiveDate, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -25,8 +25,6 @@ pub struct AgentStatus {
     pub agent_id: String,
     pub router_hostname: String,
     pub last_seen: DateTime<Utc>,
-    #[allow(dead_code)]
-    pub last_uptime_secs: u64,
     pub interval_sec: Option<u64>,
     pub system: Option<SystemInfo>,
 }
@@ -60,11 +58,6 @@ impl Storage {
         };
         storage.init_schema()?;
         Ok(storage)
-    }
-
-    #[allow(dead_code)]
-    pub fn nas_path(&self) -> &Path {
-        &self.nas_path
     }
 
     /// Check that the NAS path is mounted and writable.
@@ -121,6 +114,12 @@ impl Storage {
                 interval_sec INTEGER,
                 last_system_json TEXT
             );
+            CREATE TABLE IF NOT EXISTS wifi_clients (
+                mac TEXT PRIMARY KEY,
+                ssid TEXT NOT NULL,
+                band TEXT NOT NULL,
+                last_seen TEXT NOT NULL
+            );
             ",
         )?;
         // Migrate older DBs missing interval_sec
@@ -139,8 +138,30 @@ impl Storage {
         let json_bytes = serde_json::to_vec_pretty(payload)?;
         std::fs::write(&snap_file, json_bytes)?;
 
-        // Map Wi-Fi MACs to SSID + Band
+        // Map Wi-Fi MACs to SSID + Band (combining external AP table + payload wifi_clients)
         let mut wifi_map: HashMap<String, String> = HashMap::new();
+        let conn = self.conn.lock().unwrap();
+        let cutoff_wifi = (Utc::now() - chrono::Duration::minutes(15)).to_rfc3339();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT mac, ssid, band FROM wifi_clients WHERE last_seen >= ?1",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![cutoff_wifi], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            }) {
+                for (mac, ssid, band) in rows.flatten() {
+                    let label = if band.is_empty() {
+                        format!("Wi-Fi ({ssid})")
+                    } else {
+                        format!("Wi-Fi ({ssid} · {band})")
+                    };
+                    wifi_map.insert(mac, label);
+                }
+            }
+        }
         for w in &payload.wifi_clients {
             let mac = normalize_mac(&w.mac);
             let label = if w.band.is_empty() {
@@ -151,7 +172,6 @@ impl Storage {
             wifi_map.insert(mac, label);
         }
 
-        let conn = self.conn.lock().unwrap();
         let now_str = Utc::now().to_rfc3339();
 
         // Check previous uptime for reboot detection
@@ -288,6 +308,40 @@ impl Storage {
         })
     }
 
+    /// Upsert Wi-Fi clients discovered from an external AP (e.g. Aruba Instant IAP)
+    /// and update existing devices' connection_type immediately.
+    pub fn upsert_wifi_clients(&self, clients: &[WifiClient]) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let now_str = Utc::now().to_rfc3339();
+        let mut count = 0usize;
+        for w in clients {
+            let mac = normalize_mac(&w.mac);
+            if mac.is_empty() {
+                continue;
+            }
+            conn.execute(
+                "INSERT INTO wifi_clients (mac, ssid, band, last_seen)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(mac) DO UPDATE SET
+                   ssid = excluded.ssid,
+                   band = excluded.band,
+                   last_seen = excluded.last_seen",
+                params![mac, w.ssid, w.band, now_str],
+            )?;
+            let label = if w.band.is_empty() {
+                format!("Wi-Fi ({})", w.ssid)
+            } else {
+                format!("Wi-Fi ({} · {})", w.ssid, w.band)
+            };
+            conn.execute(
+                "UPDATE devices SET connection_type = ?2 WHERE mac = ?1",
+                params![mac, label],
+            )?;
+            count += 1;
+        }
+        Ok(count)
+    }
+
     pub fn record_alert(&self, event: &AlertEvent) -> Result<i64> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -353,16 +407,6 @@ impl Storage {
             out.push(r?);
         }
         Ok(out)
-    }
-
-    #[allow(dead_code)]
-    pub fn set_device_alias(&self, mac: &str, vlan: &str, alias: Option<&str>) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "UPDATE devices SET alias = ?3 WHERE mac = ?1 AND vlan = ?2",
-            params![mac, vlan, alias],
-        )?;
-        Ok(())
     }
 
     pub fn set_device_trusted(&self, mac: &str, vlan: &str, trusted: bool) -> Result<()> {
@@ -434,29 +478,31 @@ impl Storage {
 
     pub fn get_latest_agent_status(&self) -> Result<Option<AgentStatus>> {
         let conn = self.conn.lock().unwrap();
-        let row: Option<(String, String, String, i64, Option<i64>, Option<String>)> = conn
-            .query_row(
-                "SELECT agent_id, router_hostname, last_seen, last_uptime_secs, interval_sec, last_system_json
-                 FROM agent_state ORDER BY last_seen DESC LIMIT 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
-            )
-            .optional()?;
-
-        Ok(row.map(|(agent_id, router_hostname, ls, uptime, interval_sec, sys_json)| {
-            let last_seen = DateTime::parse_from_rfc3339(&ls)
-                .map(|d| d.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
-            let system = sys_json.and_then(|j| serde_json::from_str::<SystemInfo>(&j).ok());
-            AgentStatus {
-                agent_id,
-                router_hostname,
-                last_seen,
-                last_uptime_secs: uptime.max(0) as u64,
-                interval_sec: interval_sec.and_then(|v| if v > 0 { Some(v as u64) } else { None }),
-                system,
-            }
-        }))
+        conn.query_row(
+            "SELECT agent_id, router_hostname, last_seen, interval_sec, last_system_json
+             FROM agent_state ORDER BY last_seen DESC LIMIT 1",
+            [],
+            |r| {
+                let agent_id: String = r.get(0)?;
+                let router_hostname: String = r.get(1)?;
+                let ls: String = r.get(2)?;
+                let interval_sec: Option<i64> = r.get(3)?;
+                let sys_json: Option<String> = r.get(4)?;
+                let last_seen = DateTime::parse_from_rfc3339(&ls)
+                    .map(|d| d.with_timezone(&Utc))
+                    .unwrap_or_else(|_| Utc::now());
+                let system = sys_json.and_then(|j| serde_json::from_str::<SystemInfo>(&j).ok());
+                Ok(AgentStatus {
+                    agent_id,
+                    router_hostname,
+                    last_seen,
+                    interval_sec: interval_sec.and_then(|v| if v > 0 { Some(v as u64) } else { None }),
+                    system,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
     }
 
     /// Delete daily data folders older than `retention_days` (e.g. > 30 days).
@@ -847,24 +893,17 @@ pub struct DaySummary {
     pub has_html_report: bool,
 }
 
-/// Helper to create a timestamp in the past (used in tests).
-#[allow(dead_code)]
-pub fn days_ago_str(days: i64) -> String {
-    (Local::now().date_naive() - chrono::Duration::days(days))
-        .format("%Y-%m-%d")
-        .to_string()
-}
-
-#[allow(dead_code)]
-pub fn utc_from_naive(d: NaiveDate) -> DateTime<Utc> {
-    Utc.from_utc_datetime(&d.and_hms_opt(0, 0, 0).unwrap())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::{DeviceReading, SystemInfo, WanInfo};
     use crate::templates::render_daily_report_html;
+
+    fn days_ago_str(days: i64) -> String {
+        (Local::now().date_naive() - chrono::Duration::days(days))
+            .format("%Y-%m-%d")
+            .to_string()
+    }
 
     #[test]
     fn test_ingest_new_devices_and_retention_cleanup() {

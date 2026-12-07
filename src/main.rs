@@ -1,8 +1,10 @@
 mod ai;
 mod alert;
+mod aruba;
 mod cli;
 mod collector;
 mod config;
+mod crypto;
 mod email;
 mod models;
 mod nas_nfs;
@@ -24,7 +26,7 @@ use anyhow::Result;
 use chrono::Utc;
 use clap::Parser;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::Path;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -115,6 +117,14 @@ async fn main() -> Result<()> {
                 println!("Local NAS storage path OK ({})", cfg.storage.nas_path.display());
             }
         }
+        Some(Commands::TestAruba) => {
+            let client = aruba::ArubaClient::new(cfg.aruba.clone())?;
+            let clients = client.fetch_wifi_clients().await?;
+            println!("Aruba IAP OK — {} Wi-Fi client(s) connected:", clients.len());
+            for c in clients {
+                println!("  {} | {} ({})", c.mac, c.ssid, c.band);
+            }
+        }
         Some(Commands::NasWizard) => {
             let mut cfg_mut = cfg.clone();
             nas_nfs::run_nfs_wizard(&mut cfg_mut, &cfg_path).await?;
@@ -134,10 +144,21 @@ async fn main() -> Result<()> {
                 if !redacted.ai.api_key.is_empty() {
                     redacted.ai.api_key = "***".to_string();
                 }
+                if !redacted.aruba.password.is_empty() {
+                    redacted.aruba.password = "***".to_string();
+                }
                 println!("{}", toml::to_string_pretty(&redacted)?);
             }
             ConfigAction::Init => {
                 interactive_config_init(&cfg_path).await?;
+            }
+            ConfigAction::Encrypt => {
+                let mut cfg_mut = cfg.clone();
+                let count = cfg_mut.encrypt_secrets_and_save(&cfg_path)?;
+                println!(
+                    "Encrypted {count} secret(s) in {} (using ChaCha20-Poly1305).",
+                    cfg_path.display()
+                );
             }
         },
     }
@@ -158,7 +179,7 @@ fn prompt(label: &str, default: &str) -> Result<String> {
     }
 }
 
-async fn interactive_config_init(path: &PathBuf) -> Result<()> {
+async fn interactive_config_init(path: &Path) -> Result<()> {
     println!("Initializing Net Warden config at {}", path.display());
     let mut cfg = AppConfig::default();
 
@@ -175,7 +196,7 @@ async fn interactive_config_init(path: &PathBuf) -> Result<()> {
             "Synology NAS storage path",
             &cfg.storage.nas_path.display().to_string(),
         )?;
-        cfg.storage.nas_path = PathBuf::from(nas_str);
+        cfg.storage.nas_path = std::path::PathBuf::from(nas_str);
     }
     cfg.storage.retention_days = prompt("Retention days", &cfg.storage.retention_days.to_string())?
         .parse()
