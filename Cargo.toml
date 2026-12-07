@@ -1,6 +1,6 @@
 [package]
 name = "net-warden"
-version = "0.1.6"
+version = "0.1.7"
 edition = "2021"
 description = "Home network monitor & manager for OpenWrt + Synology NAS with AI-summarized HTML email reports and interactive TUI"
 license = "MIT"
@@ -15,7 +15,7 @@ crossterm = "0.28"
 dirs = "5.0"
 lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "smtp-transport", "builder", "hostname"] }
 ratatui = "0.29"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls-vendored"] }
 ring = "0.17"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
