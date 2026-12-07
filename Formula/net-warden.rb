@@ -7,16 +7,16 @@ class NetWarden < Formula
   on_macos do
     if Hardware::CPU.arm?
       url "https://github.com/quangkhaidam93/net-warden/releases/download/v#{version}/net-warden-aarch64-apple-darwin.tar.gz"
-      sha256 "f5d7301ae49407dd26d41ae988c86e90129f8f19e6cc82badb93c71904a2506e"
+      sha256 "d4c480ddddc63848a1f4293feb3485d1e2f12744a0baf0901e750ad9d01af6c4"
     else
       url "https://github.com/quangkhaidam93/net-warden/releases/download/v#{version}/net-warden-x86_64-apple-darwin.tar.gz"
-      sha256 "85332bc36d6107c9f6cb2ed2a354f7add96c598ed722d0da742c53244fbb9b72"
+      sha256 "c1e19ad2dd97b2d63090f50f95f8c75ebf7463804c3531d4b3ce94eb7880e7b7"
     end
   end
 
   on_linux do
     url "https://github.com/quangkhaidam93/net-warden/releases/download/v#{version}/net-warden-x86_64-unknown-linux-gnu.tar.gz"
-    sha256 "7d29f2e8491bc9fcd4d50cfb30cc402f7467c1c85fe36f396038a933fb3b6b84"
+    sha256 "6fd6f319200ffea01d677d0574280e0fd8aa7fcd20ae91825b89b7f9fc536153"
   end
 
   def install
