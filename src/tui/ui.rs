@@ -27,6 +27,7 @@ pub fn render(f: &mut Frame, app: &TuiApp) {
         Tab::Reports => render_reports(f, app, chunks[2]),
         Tab::Alerts => render_alerts(f, app, chunks[2]),
         Tab::Settings => render_settings(f, app, chunks[2]),
+        Tab::VlanMap => render_vlan_map(f, app, chunks[2]),
     }
 
     render_footer(f, app, chunks[3]);
@@ -41,7 +42,12 @@ fn render_header(f: &mut Frame, app: &TuiApp, area: Rect) {
 
     let agent_span = if let Some(ref ag) = app.agent {
         let age = Utc::now().signed_duration_since(ag.last_seen).num_seconds();
-        if age <= app.cfg.alert.heartbeat_timeout_secs as i64 {
+        let effective_timeout = ag
+            .interval_sec
+            .map(|s| s.saturating_mul(2).saturating_add(60))
+            .unwrap_or(0)
+            .max(app.cfg.alert.heartbeat_timeout_secs);
+        if age <= effective_timeout as i64 {
             Span::styled(
                 format!(" Agent: {} ({}s ago) ", ag.router_hostname, age),
                 Style::default().fg(Color::Black).bg(Color::Cyan),
@@ -146,7 +152,7 @@ fn render_overview(f: &mut Frame, app: &TuiApp, area: Rect) {
         .map(|v| {
             let dev_count = app.devices.iter().filter(|d| d.vlan == v.name).count();
             Row::new(vec![
-                Cell::from(v.name.clone()),
+                Cell::from(app.cfg.display_vlan(&v.name)),
                 Cell::from(v.subnet.clone()),
                 Cell::from(if v.up { "UP" } else { "DOWN" }),
                 Cell::from(dev_count.to_string()),
@@ -191,7 +197,7 @@ fn render_overview(f: &mut Frame, app: &TuiApp, area: Rect) {
                     d.hostname.clone()
                 }),
                 Cell::from(d.last_ip.clone()),
-                Cell::from(d.vlan.clone()),
+                Cell::from(app.cfg.display_vlan(&d.vlan)),
                 Cell::from(d.vendor.clone()),
             ])
         })
@@ -264,7 +270,7 @@ fn render_devices(f: &mut Frame, app: &TuiApp, area: Rect) {
                 Cell::from(name),
                 Cell::from(d.last_ip.clone()),
                 Cell::from(d.mac.clone()),
-                Cell::from(d.vlan.clone()),
+                Cell::from(app.cfg.display_vlan(&d.vlan)),
                 Cell::from(d.vendor.clone()),
                 Cell::from(d.connection_type.clone()),
             ])
@@ -404,7 +410,7 @@ fn render_reports(f: &mut Frame, app: &TuiApp, area: Rect) {
                     Cell::from(host),
                     Cell::from(d.ip.clone()),
                     Cell::from(d.mac.clone()),
-                    Cell::from(d.vlan.clone()),
+                    Cell::from(app.cfg.display_vlan(&d.vlan)),
                     Cell::from(d.vendor.clone()),
                     Cell::from(format!("{}–{}", d.first_seen_time, d.last_seen_time)),
                 ])
@@ -523,10 +529,91 @@ fn render_settings(f: &mut Frame, app: &TuiApp, area: Rect) {
     f.render_widget(p, area);
 }
 
+fn render_vlan_map(f: &mut Frame, app: &TuiApp, area: Rect) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(3), Constraint::Min(6)])
+        .split(area);
+
+    let keys = app.discovered_vlan_keys();
+    let prompt_text = if app.vlan_edit_mode {
+        let raw = keys
+            .get(app.selected_vlan_idx)
+            .map(|s| s.as_str())
+            .unwrap_or("");
+        format!(
+            "Rename VLAN '{raw}' -> {}_   (Enter: Save to config.toml, Esc: Cancel)",
+            app.vlan_edit_input
+        )
+    } else {
+        "↑/↓: Select VLAN  |  Enter or 'e': Set friendly name (e.g. Home, IoT)  |  'x': Clear mapping"
+            .to_string()
+    };
+
+    let header = Paragraph::new(prompt_text)
+        .block(Block::default().borders(Borders::ALL).title("VLAN Name Mapping"));
+    f.render_widget(header, chunks[0]);
+
+    let rows: Vec<Row> = keys
+        .iter()
+        .enumerate()
+        .map(|(idx, raw)| {
+            let style = if idx == app.selected_vlan_idx {
+                Style::default()
+                    .bg(Color::DarkGray)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            let subnet = app
+                .vlans
+                .iter()
+                .find(|v| &v.name == raw)
+                .map(|v| v.subnet.clone())
+                .unwrap_or_else(|| "—".to_string());
+            let dev_count = app.devices.iter().filter(|d| &d.vlan == raw).count();
+            let mapped = app
+                .cfg
+                .vlan_names
+                .get(raw)
+                .cloned()
+                .unwrap_or_else(|| "(unmapped)".to_string());
+
+            Row::new(vec![
+                Cell::from(raw.clone()),
+                Cell::from(subnet),
+                Cell::from(dev_count.to_string()),
+                Cell::from(mapped),
+            ])
+            .style(style)
+        })
+        .collect();
+
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(18),
+            Constraint::Length(20),
+            Constraint::Length(10),
+            Constraint::Min(24),
+        ],
+    )
+    .header(
+        Row::new(vec!["Raw VLAN", "Subnet", "Devices", "Mapped Name (Report / TUI)"])
+            .style(Style::default().add_modifier(Modifier::BOLD)),
+    )
+    .block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(format!("Discovered VLANs ({})", keys.len())),
+    );
+    f.render_widget(table, chunks[1]);
+}
+
 fn render_footer(f: &mut Frame, app: &TuiApp, area: Rect) {
     let text = Line::from(vec![
         Span::styled(
-            " q:Quit  Tab/1-5:Tabs  r:Refresh  g:RunReport  c:Cleanup  e:TestEmail  a:TestAI ",
+            " q:Quit  Tab/Shift+Tab/1-6:Tabs  r:Refresh  g:RunReport  c:Cleanup  e:TestEmail  a:TestAI ",
             Style::default().fg(Color::Yellow),
         ),
         Span::raw(" | "),

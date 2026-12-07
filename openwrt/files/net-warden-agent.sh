@@ -102,13 +102,6 @@ collect_vlans_json() {
 					;;
 			esac
 
-			# Map common OpenWrt bridge/interface names
-			if command -v uci >/dev/null 2>&1; then
-				local mapped
-				mapped="$(uci show network 2>/dev/null | awk -F'[.=]' -v dev="$ifname" '$3=="device" && $4=="\x27"dev"\x27" {print $2; exit}')"
-				[ -n "$mapped" ] && vlan_name="$mapped"
-			fi
-
 			if [ "$first" -eq 0 ]; then
 				printf ','
 			fi
@@ -191,8 +184,8 @@ build_payload() {
 	devs_json="$(collect_devices_json)"
 	wifi_json="$(collect_wifi_json)"
 
-	printf '{"agent_id":"%s","timestamp":"%s","system":%s,"wan":%s,"vlans":%s,"devices":%s,"wifi_clients":%s}' \
-		"$(json_escape "$AGENT_ID")" "$ts" "$sys_json" "$wan_json" "$vlans_json" "$devs_json" "$wifi_json"
+	printf '{"agent_id":"%s","timestamp":"%s","interval_sec":%s,"system":%s,"wan":%s,"vlans":%s,"devices":%s,"wifi_clients":%s}' \
+		"$(json_escape "$AGENT_ID")" "$ts" "${INTERVAL_SEC:-60}" "$sys_json" "$wan_json" "$vlans_json" "$devs_json" "$wifi_json"
 }
 
 post_payload() {

@@ -10,6 +10,7 @@ pub enum Tab {
     Reports = 2,
     Alerts = 3,
     Settings = 4,
+    VlanMap = 5,
 }
 
 impl Tab {
@@ -20,6 +21,7 @@ impl Tab {
             Tab::Reports,
             Tab::Alerts,
             Tab::Settings,
+            Tab::VlanMap,
         ]
     }
 
@@ -30,6 +32,7 @@ impl Tab {
             Tab::Reports => "3 Reports & History",
             Tab::Alerts => "4 Alerts",
             Tab::Settings => "5 Settings",
+            Tab::VlanMap => "6 VLAN Map",
         }
     }
 
@@ -39,17 +42,19 @@ impl Tab {
             Tab::Devices => Tab::Reports,
             Tab::Reports => Tab::Alerts,
             Tab::Alerts => Tab::Settings,
-            Tab::Settings => Tab::Overview,
+            Tab::Settings => Tab::VlanMap,
+            Tab::VlanMap => Tab::Overview,
         }
     }
 
     pub fn prev(self) -> Self {
         match self {
-            Tab::Overview => Tab::Settings,
+            Tab::Overview => Tab::VlanMap,
             Tab::Devices => Tab::Overview,
             Tab::Reports => Tab::Devices,
             Tab::Alerts => Tab::Reports,
             Tab::Settings => Tab::Alerts,
+            Tab::VlanMap => Tab::Settings,
         }
     }
 }
@@ -69,6 +74,9 @@ pub struct TuiApp {
     pub selected_device_idx: usize,
     pub selected_day_idx: usize,
     pub selected_day_summary: Option<DaySummary>,
+    pub selected_vlan_idx: usize,
+    pub vlan_edit_mode: bool,
+    pub vlan_edit_input: String,
     pub search_mode: bool,
     pub search_query: String,
     pub status_msg: String,
@@ -92,6 +100,9 @@ impl TuiApp {
             selected_device_idx: 0,
             selected_day_idx: 0,
             selected_day_summary: None,
+            selected_vlan_idx: 0,
+            vlan_edit_mode: false,
+            vlan_edit_input: String::new(),
             search_mode: false,
             search_query: String::new(),
             status_msg: "Ready".to_string(),
@@ -116,7 +127,51 @@ impl TuiApp {
         if self.selected_day_idx >= self.daily_folders.len() && !self.daily_folders.is_empty() {
             self.selected_day_idx = self.daily_folders.len() - 1;
         }
+        let vlan_count = self.discovered_vlan_keys().len();
+        if self.selected_vlan_idx >= vlan_count && vlan_count > 0 {
+            self.selected_vlan_idx = vlan_count - 1;
+        }
         self.load_selected_day();
+    }
+
+    pub fn discovered_vlan_keys(&self) -> Vec<String> {
+        let mut keys: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for v in &self.vlans {
+            if !v.name.is_empty() {
+                keys.insert(v.name.clone());
+            }
+        }
+        for d in &self.devices {
+            if !d.vlan.is_empty() {
+                keys.insert(d.vlan.clone());
+            }
+        }
+        for k in self.cfg.vlan_names.keys() {
+            if !k.is_empty() {
+                keys.insert(k.clone());
+            }
+        }
+        keys.into_iter().collect()
+    }
+
+    pub fn save_selected_vlan_mapping(&mut self, mapped: Option<String>) {
+        let keys = self.discovered_vlan_keys();
+        let Some(raw) = keys.get(self.selected_vlan_idx).cloned() else {
+            return;
+        };
+        match mapped.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            Some(val) => {
+                self.cfg.vlan_names.insert(raw.clone(), val.clone());
+                self.status_msg = format!("Mapped '{raw}' -> '{val}'");
+            }
+            None => {
+                self.cfg.vlan_names.remove(&raw);
+                self.status_msg = format!("Cleared mapping for '{raw}'");
+            }
+        }
+        if let Err(err) = self.cfg.save(&self.cfg_path) {
+            self.status_msg = format!("Error saving config: {err}");
+        }
     }
 
     pub fn load_selected_day(&mut self) {

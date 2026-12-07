@@ -45,8 +45,8 @@ pub async fn run_daily_report(
         }
     };
 
-    // 2. Build report data
-    let mut report = storage.build_daily_report_data(cleanup)?;
+    // 2. Build report data (with friendly VLAN name mappings)
+    let mut report = storage.build_daily_report_data(cleanup, &cfg.vlan_names)?;
 
     // 3. AI Summary
     let ai = AiClient::new(cfg.ai.clone());

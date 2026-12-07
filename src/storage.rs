@@ -27,6 +27,7 @@ pub struct AgentStatus {
     pub last_seen: DateTime<Utc>,
     #[allow(dead_code)]
     pub last_uptime_secs: u64,
+    pub interval_sec: Option<u64>,
     pub system: Option<SystemInfo>,
 }
 
@@ -117,10 +118,13 @@ impl Storage {
                 router_hostname TEXT NOT NULL,
                 last_seen TEXT NOT NULL,
                 last_uptime_secs INTEGER NOT NULL,
+                interval_sec INTEGER,
                 last_system_json TEXT
             );
             ",
         )?;
+        // Migrate older DBs missing interval_sec
+        let _ = conn.execute("ALTER TABLE agent_state ADD COLUMN interval_sec INTEGER", []);
         Ok(())
     }
 
@@ -148,7 +152,7 @@ impl Storage {
         }
 
         let conn = self.conn.lock().unwrap();
-        let now_str = payload.timestamp.to_rfc3339();
+        let now_str = Utc::now().to_rfc3339();
 
         // Check previous uptime for reboot detection
         let prev_uptime: Option<u64> = conn
@@ -163,19 +167,22 @@ impl Storage {
             .unwrap_or(false);
 
         let sys_json = serde_json::to_string(&payload.system).ok();
+        let interval_i64 = payload.interval_sec.map(|v| v as i64);
         conn.execute(
-            "INSERT INTO agent_state (agent_id, router_hostname, last_seen, last_uptime_secs, last_system_json)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO agent_state (agent_id, router_hostname, last_seen, last_uptime_secs, interval_sec, last_system_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(agent_id) DO UPDATE SET
                router_hostname = excluded.router_hostname,
                last_seen = excluded.last_seen,
                last_uptime_secs = excluded.last_uptime_secs,
+               interval_sec = COALESCE(excluded.interval_sec, agent_state.interval_sec),
                last_system_json = excluded.last_system_json",
             params![
                 payload.agent_id,
                 payload.system.hostname,
                 now_str,
                 payload.system.uptime_secs as i64,
+                interval_i64,
                 sys_json
             ],
         )?;
@@ -427,16 +434,16 @@ impl Storage {
 
     pub fn get_latest_agent_status(&self) -> Result<Option<AgentStatus>> {
         let conn = self.conn.lock().unwrap();
-        let row: Option<(String, String, String, i64, Option<String>)> = conn
+        let row: Option<(String, String, String, i64, Option<i64>, Option<String>)> = conn
             .query_row(
-                "SELECT agent_id, router_hostname, last_seen, last_uptime_secs, last_system_json
+                "SELECT agent_id, router_hostname, last_seen, last_uptime_secs, interval_sec, last_system_json
                  FROM agent_state ORDER BY last_seen DESC LIMIT 1",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )
             .optional()?;
 
-        Ok(row.map(|(agent_id, router_hostname, ls, uptime, sys_json)| {
+        Ok(row.map(|(agent_id, router_hostname, ls, uptime, interval_sec, sys_json)| {
             let last_seen = DateTime::parse_from_rfc3339(&ls)
                 .map(|d| d.with_timezone(&Utc))
                 .unwrap_or_else(|_| Utc::now());
@@ -446,6 +453,7 @@ impl Storage {
                 router_hostname,
                 last_seen,
                 last_uptime_secs: uptime.max(0) as u64,
+                interval_sec: interval_sec.and_then(|v| if v > 0 { Some(v as u64) } else { None }),
                 system,
             }
         }))
@@ -509,7 +517,18 @@ impl Storage {
     }
 
     /// Build DailyReportData for the last 24 hours and mark new devices as reported.
-    pub fn build_daily_report_data(&self, cleanup: CleanupSummary) -> Result<DailyReportData> {
+    pub fn build_daily_report_data(
+        &self,
+        cleanup: CleanupSummary,
+        vlan_names: &HashMap<String, String>,
+    ) -> Result<DailyReportData> {
+        let resolve_vlan = |raw: &str| -> String {
+            vlan_names
+                .get(raw)
+                .filter(|s| !s.trim().is_empty())
+                .cloned()
+                .unwrap_or_else(|| raw.to_string())
+        };
         let now = Utc::now();
         let since = now - chrono::Duration::hours(24);
         let date_str = Local::now().format("%Y-%m-%d").to_string();
@@ -530,10 +549,19 @@ impl Storage {
 
         let mut vlan_map: HashMap<String, VlanReportSummary> = HashMap::new();
         for v in &vlans {
-            vlan_map.insert(
-                v.name.clone(),
-                VlanReportSummary {
-                    vlan_name: v.name.clone(),
+            let mapped = resolve_vlan(&v.name);
+            vlan_map
+                .entry(mapped.clone())
+                .and_modify(|e| {
+                    if e.subnet.is_empty() {
+                        e.subnet = v.subnet.clone();
+                    }
+                    e.up = e.up || v.up;
+                    e.rx_bytes = e.rx_bytes.max(v.rx_bytes);
+                    e.tx_bytes = e.tx_bytes.max(v.tx_bytes);
+                })
+                .or_insert_with(|| VlanReportSummary {
+                    vlan_name: mapped,
                     subnet: v.subnet.clone(),
                     up: v.up,
                     active_devices_24h: 0,
@@ -541,8 +569,7 @@ impl Storage {
                     rx_bytes: v.rx_bytes,
                     tx_bytes: v.tx_bytes,
                     new_devices: Vec::new(),
-                },
-            );
+                });
         }
 
         let mut total_active_devices = 0usize;
@@ -550,8 +577,9 @@ impl Storage {
         let mut to_mark_reported: Vec<(String, String)> = Vec::new();
 
         for d in &devices {
-            let entry = vlan_map.entry(d.vlan.clone()).or_insert_with(|| VlanReportSummary {
-                vlan_name: d.vlan.clone(),
+            let mapped_vlan = resolve_vlan(&d.vlan);
+            let entry = vlan_map.entry(mapped_vlan.clone()).or_insert_with(|| VlanReportSummary {
+                vlan_name: mapped_vlan.clone(),
                 subnet: String::new(),
                 up: true,
                 active_devices_24h: 0,
@@ -577,7 +605,7 @@ impl Storage {
                         d.hostname.clone()
                     },
                     vendor: d.vendor.clone(),
-                    vlan: d.vlan.clone(),
+                    vlan: mapped_vlan,
                     first_seen: d.first_seen,
                     connection: d.connection_type.clone(),
                 });
@@ -853,6 +881,7 @@ mod tests {
         let payload = AgentPayload {
             agent_id: "openwrt-test".to_string(),
             timestamp: Utc::now(),
+            interval_sec: Some(60),
             system: SystemInfo {
                 hostname: "router-home".to_string(),
                 openwrt_version: "OpenWrt 23.05".to_string(),
@@ -907,11 +936,15 @@ mod tests {
         assert!(!temp.join("data").join(&old_day).exists());
         assert!(temp.join("data").join(&recent_day).exists());
 
-        // Build daily report & render HTML
-        let report = storage.build_daily_report_data(cleanup).unwrap();
+        // Build daily report & render HTML with VLAN mapping
+        let mut vlan_names = HashMap::new();
+        vlan_names.insert("lan".to_string(), "Home".to_string());
+        let report = storage.build_daily_report_data(cleanup, &vlan_names).unwrap();
         assert_eq!(report.total_new_devices, 1);
+        assert_eq!(report.vlan_summaries[0].vlan_name, "Home");
         let html = render_daily_report_html(&report);
         assert!(html.contains("synology-nas"));
+        assert!(html.contains("Home"));
         assert!(html.contains("00:11:32:AA:BB:CC"));
 
         // Verify per-day summary loading

@@ -151,12 +151,12 @@ async fn ingest_handler(
 
             // Immediate alert for new devices in sensitive VLANs
             for dev in &outcome.newly_discovered {
-                let sensitive = state
-                    .cfg
-                    .alert
-                    .alert_on_new_vlans
-                    .iter()
-                    .any(|v| dev.vlan.to_lowercase().contains(&v.to_lowercase()));
+                let mapped_vlan = state.cfg.display_vlan(&dev.vlan);
+                let sensitive = state.cfg.alert.alert_on_new_vlans.iter().any(|v| {
+                    let needle = v.to_lowercase();
+                    dev.vlan.to_lowercase().contains(&needle)
+                        || mapped_vlan.to_lowercase().contains(&needle)
+                });
                 if sensitive {
                     state
                         .alerts
@@ -164,10 +164,10 @@ async fn ingest_handler(
                             &format!("new-dev-{}-{}", dev.vlan, dev.mac),
                             AlertSeverity::Warning,
                             "Security/NewDevice",
-                            &format!("New device in sensitive VLAN '{}': {}", dev.vlan, dev.mac),
+                            &format!("New device in sensitive VLAN '{}': {}", mapped_vlan, dev.mac),
                             &format!(
-                                "MAC: {}\nIP: {}\nHostname: {}\nVendor: {}\nConnection: {}",
-                                dev.mac, dev.last_ip, dev.hostname, dev.vendor, dev.connection_type
+                                "VLAN: {} (raw: {})\nMAC: {}\nIP: {}\nHostname: {}\nVendor: {}\nConnection: {}",
+                                mapped_vlan, dev.vlan, dev.mac, dev.last_ip, dev.hostname, dev.vendor, dev.connection_type
                             ),
                         )
                         .await;
@@ -222,10 +222,15 @@ async fn background_watchdog(cfg: AppConfig, storage: Storage, alerts: Arc<Alert
                 .await;
         }
 
-        // 2. Check OpenWrt Agent heartbeat timeout
+        // 2. Check OpenWrt Agent heartbeat timeout (auto-scaled by agent's interval_sec if reported)
         if let Ok(Some(agent)) = storage.get_latest_agent_status() {
             let age = Utc::now().signed_duration_since(agent.last_seen).num_seconds();
-            if age > cfg.alert.heartbeat_timeout_secs as i64 {
+            let effective_timeout = agent
+                .interval_sec
+                .map(|s| s.saturating_mul(2).saturating_add(60))
+                .unwrap_or(0)
+                .max(cfg.alert.heartbeat_timeout_secs);
+            if age > effective_timeout as i64 {
                 alerts
                     .trigger(
                         &format!("agent-timeout-{}", agent.agent_id),
@@ -233,8 +238,8 @@ async fn background_watchdog(cfg: AppConfig, storage: Storage, alerts: Arc<Alert
                         "Agent/Heartbeat",
                         &format!("OpenWrt Agent '{}' offline", agent.agent_id),
                         &format!(
-                            "No telemetry received for {age}s (threshold: {}s). Last seen: {}",
-                            cfg.alert.heartbeat_timeout_secs, agent.last_seen
+                            "No telemetry received for {age}s (threshold: {effective_timeout}s). Last seen: {}",
+                            agent.last_seen
                         ),
                     )
                     .await;

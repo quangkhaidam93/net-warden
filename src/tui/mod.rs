@@ -72,6 +72,29 @@ async fn event_loop(
                     continue;
                 }
 
+                if app.vlan_edit_mode {
+                    match key.code {
+                        KeyCode::Enter => {
+                            let val = app.vlan_edit_input.clone();
+                            app.save_selected_vlan_mapping(Some(val));
+                            app.vlan_edit_mode = false;
+                            app.vlan_edit_input.clear();
+                        }
+                        KeyCode::Esc => {
+                            app.vlan_edit_mode = false;
+                            app.vlan_edit_input.clear();
+                        }
+                        KeyCode::Backspace => {
+                            app.vlan_edit_input.pop();
+                        }
+                        KeyCode::Char(c) => {
+                            app.vlan_edit_input.push(c);
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+
                 match key.code {
                     KeyCode::Char('q') => app.should_quit = true,
                     KeyCode::Tab => app.active_tab = app.active_tab.next(),
@@ -81,6 +104,7 @@ async fn event_loop(
                     KeyCode::Char('3') => app.active_tab = Tab::Reports,
                     KeyCode::Char('4') => app.active_tab = Tab::Alerts,
                     KeyCode::Char('5') => app.active_tab = Tab::Settings,
+                    KeyCode::Char('6') => app.active_tab = Tab::VlanMap,
                     KeyCode::Char('r') => {
                         app.refresh();
                         app.status_msg = "Refreshed".to_string();
@@ -118,6 +142,28 @@ async fn event_loop(
                     }
                     KeyCode::Enter if app.active_tab == Tab::Reports => {
                         app.load_selected_day();
+                    }
+                    KeyCode::Down | KeyCode::Char('j') if app.active_tab == Tab::VlanMap => {
+                        let max = app.discovered_vlan_keys().len();
+                        if max > 0 && app.selected_vlan_idx + 1 < max {
+                            app.selected_vlan_idx += 1;
+                        }
+                    }
+                    KeyCode::Up | KeyCode::Char('k') if app.active_tab == Tab::VlanMap => {
+                        if app.selected_vlan_idx > 0 {
+                            app.selected_vlan_idx -= 1;
+                        }
+                    }
+                    KeyCode::Enter | KeyCode::Char('e') if app.active_tab == Tab::VlanMap => {
+                        let keys = app.discovered_vlan_keys();
+                        if let Some(raw) = keys.get(app.selected_vlan_idx) {
+                            app.vlan_edit_input =
+                                app.cfg.vlan_names.get(raw).cloned().unwrap_or_default();
+                            app.vlan_edit_mode = true;
+                        }
+                    }
+                    KeyCode::Char('x') if app.active_tab == Tab::VlanMap => {
+                        app.save_selected_vlan_mapping(None);
                     }
                     KeyCode::Char('t') if app.active_tab == Tab::Devices => {
                         app.toggle_selected_device_trusted();

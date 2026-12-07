@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 pub struct AgentPayload {
     pub agent_id: String,
     pub timestamp: DateTime<Utc>,
+    #[serde(default)]
+    pub interval_sec: Option<u64>,
     pub system: SystemInfo,
     #[serde(default)]
     pub wan: Option<WanInfo>,

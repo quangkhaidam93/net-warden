@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -11,6 +12,8 @@ pub struct AppConfig {
     pub alert: AlertConfig,
     pub email: EmailConfig,
     pub ai: AiConfig,
+    /// Map raw OpenWrt VLAN/interface names (e.g. "br-lan", "eth0.20") to friendly names (e.g. "Home", "IoT")
+    pub vlan_names: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -93,6 +96,7 @@ impl Default for AppConfig {
             alert: AlertConfig::default(),
             email: EmailConfig::default(),
             ai: AiConfig::default(),
+            vlan_names: HashMap::new(),
         }
     }
 }
@@ -173,6 +177,15 @@ impl Default for AiConfig {
 }
 
 impl AppConfig {
+    /// Resolve friendly VLAN name if mapped, otherwise return raw VLAN name.
+    pub fn display_vlan(&self, raw: &str) -> String {
+        self.vlan_names
+            .get(raw)
+            .filter(|s| !s.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| raw.to_string())
+    }
+
     /// Resolve the config file path: explicit -> NET_WARDEN_CONFIG -> ~/.config/net-warden/config.toml -> OS config dir.
     pub fn resolve_path(explicit: Option<&Path>) -> PathBuf {
         if let Some(p) = explicit {
