@@ -418,6 +418,15 @@ impl Storage {
         Ok(())
     }
 
+    pub fn delete_device(&self, mac: &str, vlan: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM devices WHERE mac = ?1 AND vlan = ?2",
+            params![mac, vlan],
+        )?;
+        Ok(())
+    }
+
     pub fn list_vlans(&self) -> Result<Vec<VlanInterface>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(

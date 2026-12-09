@@ -82,6 +82,7 @@ pub struct TuiApp {
     pub setting_edit_input: String,
     pub vlan_filter: Option<String>,
     pub conn_filter: Option<String>,
+    pub time_filter: Option<String>,
     pub search_mode: bool,
     pub search_query: String,
     pub status_msg: String,
@@ -113,6 +114,7 @@ impl TuiApp {
             setting_edit_input: String::new(),
             vlan_filter: None,
             conn_filter: None,
+            time_filter: Some("Online".to_string()),
             search_mode: false,
             search_query: String::new(),
             status_msg: "Ready".to_string(),
@@ -378,11 +380,39 @@ impl TuiApp {
         };
     }
 
+    pub fn cycle_time_filter(&mut self) {
+        self.time_filter = match self.time_filter.as_deref() {
+            Some("Online") => Some("24h".to_string()),
+            Some("24h") => None,
+            _ => Some("Online".to_string()),
+        };
+        self.selected_device_idx = 0;
+        self.status_msg = match &self.time_filter {
+            Some(t) => format!("Scope: {t}"),
+            None => "Scope: All history".to_string(),
+        };
+    }
+
     pub fn filtered_devices(&self) -> Vec<&KnownDevice> {
         let q = self.search_query.trim().to_lowercase();
+        let now = chrono::Utc::now();
         self.devices
             .iter()
             .filter(|d| {
+                if let Some(ref tf) = self.time_filter {
+                    if tf == "Online" {
+                        if let Some(ref ag) = self.agent {
+                            if d.last_seen < ag.last_seen - chrono::Duration::seconds(5) {
+                                return false;
+                            }
+                        }
+                    } else {
+                        let cutoff = now - chrono::Duration::hours(24);
+                        if d.last_seen < cutoff {
+                            return false;
+                        }
+                    }
+                }
                 if let Some(ref vf) = self.vlan_filter {
                     if self.cfg.display_vlan(&d.vlan) != *vf && d.vlan != *vf {
                         return false;
@@ -432,6 +462,25 @@ impl TuiApp {
                 }
                 Err(err) => {
                     self.status_msg = format!("Error updating device: {err}");
+                }
+            }
+        }
+    }
+
+    pub fn delete_selected_device(&mut self) {
+        let target = {
+            let list = self.filtered_devices();
+            list.get(self.selected_device_idx)
+                .map(|d| (d.mac.clone(), d.vlan.clone()))
+        };
+        if let Some((mac, vlan)) = target {
+            match self.storage.delete_device(&mac, &vlan) {
+                Ok(()) => {
+                    self.status_msg = format!("Deleted stale device {mac} ({vlan})");
+                    self.refresh();
+                }
+                Err(err) => {
+                    self.status_msg = format!("Error deleting device: {err}");
                 }
             }
         }

@@ -250,13 +250,19 @@ fn render_devices(f: &mut Frame, app: &TuiApp, area: Rect) {
 
     let vlan_badge = app.vlan_filter.as_deref().unwrap_or("All");
     let conn_badge = app.conn_filter.as_deref().unwrap_or("All");
+    let time_badge = app.time_filter.as_deref().unwrap_or("All");
     let search_label = if app.search_mode {
-        format!("VLAN: {vlan_badge} | Conn: {conn_badge} | Search (typing): {}_", app.search_query)
+        format!(
+            "VLAN: {vlan_badge} | Conn: {conn_badge} | Scope: {time_badge} | Search (typing): {}_",
+            app.search_query
+        )
     } else if app.search_query.is_empty() {
-        format!("VLAN: {vlan_badge} ('v') | Conn: {conn_badge} ('w') | '/': Search | 't': Trust | Esc: Clear")
+        format!(
+            "VLAN: {vlan_badge} ('v') | Conn: {conn_badge} ('w') | Scope: {time_badge} ('o') | '/':Search 't':Trust 'd':Del Esc:Clear"
+        )
     } else {
         format!(
-            "VLAN: {vlan_badge} ('v') | Conn: {conn_badge} ('w') | Search: '{}' ('/' edit, Esc clear)",
+            "VLAN: {vlan_badge} ('v') | Conn: {conn_badge} ('w') | Scope: {time_badge} ('o') | Search: '{}' ('/' edit, Esc clear)",
             app.search_query
         )
     };
@@ -287,6 +293,7 @@ fn render_devices(f: &mut Frame, app: &TuiApp, area: Rect) {
                         d.hostname.clone()
                     }
                 });
+            let last_seen = d.last_seen.with_timezone(&Local).format("%m-%d %H:%M").to_string();
             Row::new(vec![
                 Cell::from(if d.trusted { "✓" } else { "•" }),
                 Cell::from(name),
@@ -295,6 +302,7 @@ fn render_devices(f: &mut Frame, app: &TuiApp, area: Rect) {
                 Cell::from(app.cfg.display_vlan(&d.vlan)),
                 Cell::from(d.vendor.clone()),
                 Cell::from(d.connection_type.clone()),
+                Cell::from(last_seen),
             ])
             .style(style)
         })
@@ -304,17 +312,27 @@ fn render_devices(f: &mut Frame, app: &TuiApp, area: Rect) {
         rows,
         [
             Constraint::Length(3),
-            Constraint::Length(18),
+            Constraint::Length(17),
             Constraint::Length(15),
             Constraint::Length(18),
+            Constraint::Length(10),
+            Constraint::Length(18),
+            Constraint::Min(18),
             Constraint::Length(12),
-            Constraint::Length(20),
-            Constraint::Min(16),
         ],
     )
     .header(
-        Row::new(vec!["Tr", "Name", "IP", "MAC", "VLAN", "Vendor", "Connection"])
-            .style(Style::default().add_modifier(Modifier::BOLD)),
+        Row::new(vec![
+            "Tr",
+            "Name",
+            "IP",
+            "MAC",
+            "VLAN",
+            "Vendor",
+            "Connection",
+            "Last Seen",
+        ])
+        .style(Style::default().add_modifier(Modifier::BOLD)),
     )
     .block(
         Block::default()

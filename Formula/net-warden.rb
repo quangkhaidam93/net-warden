@@ -1,7 +1,7 @@
 class NetWarden < Formula
   desc "Home network monitor & manager for OpenWrt + Synology NAS with AI HTML reports"
   homepage "https://github.com/quangkhaidam93/net-warden"
-  version "0.1.8"
+  version "0.1.9"
   license "MIT"
 
   on_macos do

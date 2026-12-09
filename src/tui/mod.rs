@@ -143,10 +143,17 @@ async fn event_loop(
                     KeyCode::Char('w') if app.active_tab == Tab::Devices => {
                         app.cycle_conn_filter();
                     }
+                    KeyCode::Char('o') if app.active_tab == Tab::Devices => {
+                        app.cycle_time_filter();
+                    }
+                    KeyCode::Char('d') if app.active_tab == Tab::Devices => {
+                        app.delete_selected_device();
+                    }
                     KeyCode::Esc if app.active_tab == Tab::Devices => {
                         app.search_query.clear();
                         app.vlan_filter = None;
                         app.conn_filter = None;
+                        app.time_filter = Some("Online".to_string());
                         app.selected_device_idx = 0;
                     }
                     KeyCode::Down | KeyCode::Char('j') if app.active_tab == Tab::Devices => {
