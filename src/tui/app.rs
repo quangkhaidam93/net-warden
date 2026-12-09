@@ -80,6 +80,8 @@ pub struct TuiApp {
     pub selected_setting_idx: usize,
     pub setting_edit_mode: bool,
     pub setting_edit_input: String,
+    pub vlan_filter: Option<String>,
+    pub conn_filter: Option<String>,
     pub search_mode: bool,
     pub search_query: String,
     pub status_msg: String,
@@ -109,6 +111,8 @@ impl TuiApp {
             selected_setting_idx: 0,
             setting_edit_mode: false,
             setting_edit_input: String::new(),
+            vlan_filter: None,
+            conn_filter: None,
             search_mode: false,
             search_query: String::new(),
             status_msg: "Ready".to_string(),
@@ -332,18 +336,75 @@ impl TuiApp {
         }
     }
 
+    pub fn cycle_vlan_filter(&mut self) {
+        let mut options: Vec<String> = self
+            .devices
+            .iter()
+            .map(|d| self.cfg.display_vlan(&d.vlan))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        options.sort();
+
+        if options.is_empty() {
+            self.vlan_filter = None;
+            return;
+        }
+
+        self.vlan_filter = match &self.vlan_filter {
+            None => Some(options[0].clone()),
+            Some(curr) => match options.iter().position(|o| o == curr) {
+                Some(idx) if idx + 1 < options.len() => Some(options[idx + 1].clone()),
+                _ => None,
+            },
+        };
+        self.selected_device_idx = 0;
+        self.status_msg = match &self.vlan_filter {
+            Some(v) => format!("VLAN filter: {v}"),
+            None => "VLAN filter: All".to_string(),
+        };
+    }
+
+    pub fn cycle_conn_filter(&mut self) {
+        self.conn_filter = match self.conn_filter.as_deref() {
+            None => Some("Wired".to_string()),
+            Some("Wired") => Some("Wi-Fi".to_string()),
+            _ => None,
+        };
+        self.selected_device_idx = 0;
+        self.status_msg = match &self.conn_filter {
+            Some(c) => format!("Connection filter: {c}"),
+            None => "Connection filter: All".to_string(),
+        };
+    }
+
     pub fn filtered_devices(&self) -> Vec<&KnownDevice> {
         let q = self.search_query.trim().to_lowercase();
         self.devices
             .iter()
             .filter(|d| {
+                if let Some(ref vf) = self.vlan_filter {
+                    if self.cfg.display_vlan(&d.vlan) != *vf && d.vlan != *vf {
+                        return false;
+                    }
+                }
+                if let Some(ref cf) = self.conn_filter {
+                    if cf == "Wired" && !d.connection_type.eq_ignore_ascii_case("Wired") {
+                        return false;
+                    }
+                    if cf == "Wi-Fi" && !d.connection_type.starts_with("Wi-Fi") {
+                        return false;
+                    }
+                }
                 if q.is_empty() {
                     return true;
                 }
+                let mapped_vlan = self.cfg.display_vlan(&d.vlan).to_lowercase();
                 d.mac.to_lowercase().contains(&q)
                     || d.last_ip.to_lowercase().contains(&q)
                     || d.hostname.to_lowercase().contains(&q)
                     || d.vlan.to_lowercase().contains(&q)
+                    || mapped_vlan.contains(&q)
                     || d.vendor.to_lowercase().contains(&q)
                     || d.alias
                         .as_deref()

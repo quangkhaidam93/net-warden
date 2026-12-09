@@ -146,21 +146,39 @@ fn render_overview(f: &mut Frame, app: &TuiApp, area: Rect) {
         .wrap(Wrap { trim: true });
     f.render_widget(health, left_rows[0]);
 
-    let vlan_rows: Vec<Row> = app
-        .vlans
-        .iter()
-        .map(|v| {
-            let dev_count = app.devices.iter().filter(|d| d.vlan == v.name).count();
+    let mut grouped_vlans: std::collections::BTreeMap<String, (String, bool, u64, u64, usize)> =
+        std::collections::BTreeMap::new();
+    for v in &app.vlans {
+        let name = app.cfg.display_vlan(&v.name);
+        grouped_vlans
+            .entry(name)
+            .and_modify(|e| {
+                if e.0.is_empty() {
+                    e.0 = v.subnet.clone();
+                }
+                e.1 = e.1 || v.up;
+                e.2 = e.2.max(v.rx_bytes);
+                e.3 = e.3.max(v.tx_bytes);
+            })
+            .or_insert_with(|| (v.subnet.clone(), v.up, v.rx_bytes, v.tx_bytes, 0));
+    }
+    for d in &app.devices {
+        let name = app.cfg.display_vlan(&d.vlan);
+        let entry = grouped_vlans
+            .entry(name)
+            .or_insert_with(|| (String::new(), true, 0, 0, 0));
+        entry.4 += 1;
+    }
+
+    let vlan_rows: Vec<Row> = grouped_vlans
+        .into_iter()
+        .map(|(name, (subnet, up, rx, tx, dev_count))| {
             Row::new(vec![
-                Cell::from(app.cfg.display_vlan(&v.name)),
-                Cell::from(v.subnet.clone()),
-                Cell::from(if v.up { "UP" } else { "DOWN" }),
+                Cell::from(name),
+                Cell::from(subnet),
+                Cell::from(if up { "UP" } else { "DOWN" }),
                 Cell::from(dev_count.to_string()),
-                Cell::from(format!(
-                    "{} / {}",
-                    format_bytes(v.rx_bytes),
-                    format_bytes(v.tx_bytes)
-                )),
+                Cell::from(format!("{} / {}", format_bytes(rx), format_bytes(tx))),
             ])
         })
         .collect();
@@ -230,13 +248,17 @@ fn render_devices(f: &mut Frame, app: &TuiApp, area: Rect) {
         .constraints([Constraint::Length(3), Constraint::Min(6)])
         .split(area);
 
+    let vlan_badge = app.vlan_filter.as_deref().unwrap_or("All");
+    let conn_badge = app.conn_filter.as_deref().unwrap_or("All");
     let search_label = if app.search_mode {
-        format!("Search (typing): {}_", app.search_query)
+        format!("VLAN: {vlan_badge} | Conn: {conn_badge} | Search (typing): {}_", app.search_query)
     } else if app.search_query.is_empty() {
-        "Press '/' to filter by MAC, IP, Hostname, VLAN, or Vendor | 't' to toggle Trusted"
-            .to_string()
+        format!("VLAN: {vlan_badge} ('v') | Conn: {conn_badge} ('w') | '/': Search | 't': Trust | Esc: Clear")
     } else {
-        format!("Filter: '{}' (press '/' to edit, Esc to clear)", app.search_query)
+        format!(
+            "VLAN: {vlan_badge} ('v') | Conn: {conn_badge} ('w') | Search: '{}' ('/' edit, Esc clear)",
+            app.search_query
+        )
     };
     let search_box = Paragraph::new(search_label)
         .block(Block::default().borders(Borders::ALL).title("Device Filter"));

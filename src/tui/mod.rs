@@ -137,8 +137,16 @@ async fn event_loop(
                     KeyCode::Char('/') if app.active_tab == Tab::Devices => {
                         app.search_mode = true;
                     }
+                    KeyCode::Char('v') if app.active_tab == Tab::Devices => {
+                        app.cycle_vlan_filter();
+                    }
+                    KeyCode::Char('w') if app.active_tab == Tab::Devices => {
+                        app.cycle_conn_filter();
+                    }
                     KeyCode::Esc if app.active_tab == Tab::Devices => {
                         app.search_query.clear();
+                        app.vlan_filter = None;
+                        app.conn_filter = None;
                         app.selected_device_idx = 0;
                     }
                     KeyCode::Down | KeyCode::Char('j') if app.active_tab == Tab::Devices => {
